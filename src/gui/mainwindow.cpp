@@ -901,6 +901,11 @@ void MainWindow::renderArticle()
     const QString themeName = QSettings().value(QStringLiteral("appearance/themeName"), QStringLiteral("Default")).toString();
     auto themeColor = [&](const QString &name, const QColor &fallback) {
         QSettings settings;
+        // Default is a built-in theme, not a user-editable theme. Older
+        // versions could accidentally write custom values below
+        // appearance/themes/Default; ignore those stale values so selecting
+        // Default always restores Scout's known-good palette.
+        if (themeName == QStringLiteral("Default")) return fallback.name();
         const QString themedKey = QStringLiteral("appearance/themes/%1/%2/%3").arg(themeName, mode, name);
         const QString legacyKey = QStringLiteral("appearance/%1/%2").arg(mode, name);
         const QVariant value = settings.contains(themedKey) ? settings.value(themedKey) : settings.value(legacyKey);
@@ -1008,17 +1013,23 @@ void MainWindow::customizeTheme()
     const QString mode = QSettings().value(QStringLiteral("appearance/darkMode"), false).toBool() ? QStringLiteral("dark") : QStringLiteral("light");
     const QStringList names{QStringLiteral("bodyText"), QStringLiteral("bodyBackground"), QStringLiteral("headerText"), QStringLiteral("headerLabel"), QStringLiteral("headerValue"), QStringLiteral("headerEmail"), QStringLiteral("quote1"), QStringLiteral("quote2"), QStringLiteral("quote3"), QStringLiteral("quote4")};
     const QStringList labels{tr("Body text:"), tr("Body background:"), tr("Header text:"), tr("Header labels:"), tr("Header values:"), tr("Email addresses:"), tr("Quote level 1:"), tr("Quote level 2:"), tr("Quote level 3:"), tr("Quote level 4:")};
+    const QStringList defaultColors = mode == QStringLiteral("dark")
+        ? QStringList{QStringLiteral("#e7edf3"), QStringLiteral("#252b32"), QStringLiteral("#9fc1df"), QStringLiteral("#8ea8bd"), QStringLiteral("#d6e3ee"), QStringLiteral("#9fc8ec"), QStringLiteral("#8ab4f8"), QStringLiteral("#8acb9b"), QStringLiteral("#d0a6e8"), QStringLiteral("#f0c674")}
+        : QStringList{QStringLiteral("#23313d"), QStringLiteral("#ffffff"), QStringLiteral("#36506a"), QStringLiteral("#5a7183"), QStringLiteral("#283c4b"), QStringLiteral("#3d6f9b"), QStringLiteral("#2868a6"), QStringLiteral("#347a4c"), QStringLiteral("#76529a"), QStringLiteral("#9a5d25")};
+    const auto defaultFont = QFontDatabase::systemFont(QFontDatabase::GeneralFont).family();
     QVector<QPushButton *> buttons;
     auto loadTheme = [&, theme, font, quoteFont] {
         const QString selected = theme->currentText();
         for (int i = 0; i < names.size(); ++i) {
             const QString key = QStringLiteral("appearance/themes/%1/%2/%3").arg(selected, mode, names.at(i));
             const QString legacy = QStringLiteral("appearance/%1/%2").arg(mode, names.at(i));
-            const QColor color = settings.contains(key) ? settings.value(key).value<QColor>() : settings.value(legacy, QColor(Qt::black)).value<QColor>();
+            const QColor color = selected == QStringLiteral("Default")
+                ? QColor(defaultColors.at(i))
+                : (settings.contains(key) ? settings.value(key).value<QColor>() : settings.value(legacy, QColor(defaultColors.at(i))).value<QColor>());
             buttons.at(i)->setText(color.name()); buttons.at(i)->setStyleSheet(QStringLiteral("background:%1;").arg(color.name())); buttons.at(i)->setProperty("themeColor", color);
         }
-        font->setCurrentFont(QFont(settings.value(QStringLiteral("appearance/themes/%1/fontFamily").arg(selected), settings.value(QStringLiteral("appearance/fontFamily"), QFontDatabase::systemFont(QFontDatabase::GeneralFont).family())).toString()));
-        quoteFont->setCurrentFont(QFont(settings.value(QStringLiteral("appearance/themes/%1/quoteFontFamily").arg(selected), settings.value(QStringLiteral("appearance/quoteFontFamily"), QStringLiteral("Menlo"))).toString()));
+        font->setCurrentFont(QFont(selected == QStringLiteral("Default") ? defaultFont : settings.value(QStringLiteral("appearance/themes/%1/fontFamily").arg(selected), settings.value(QStringLiteral("appearance/fontFamily"), defaultFont)).toString()));
+        quoteFont->setCurrentFont(QFont(selected == QStringLiteral("Default") ? QStringLiteral("Menlo") : settings.value(QStringLiteral("appearance/themes/%1/quoteFontFamily").arg(selected), settings.value(QStringLiteral("appearance/quoteFontFamily"), QStringLiteral("Menlo"))).toString()));
     };
     for (int i = 0; i < names.size(); ++i) {
         auto *button = new QPushButton(&dialog); button->setText(QSettings().value(QStringLiteral("appearance/%1/%2").arg(mode, names.at(i)), QColor(Qt::black)).value<QColor>().name());
@@ -1038,9 +1049,14 @@ void MainWindow::customizeTheme()
     const QString selectedTheme = theme->currentText();
     settings.setValue(QStringLiteral("appearance/themeNames"), themeNames);
     settings.setValue(QStringLiteral("appearance/themeName"), selectedTheme);
-    settings.setValue(QStringLiteral("appearance/themes/%1/fontFamily").arg(selectedTheme), font->currentFont().family());
-    settings.setValue(QStringLiteral("appearance/themes/%1/quoteFontFamily").arg(selectedTheme), quoteFont->currentFont().family());
-    for (int i = 0; i < names.size(); ++i) settings.setValue(QStringLiteral("appearance/themes/%1/%2/%3").arg(selectedTheme, mode, names.at(i)), buttons.at(i)->property("themeColor"));
+    if (selectedTheme == QStringLiteral("Default")) {
+        // Remove values written by the old editable-default behavior.
+        settings.remove(QStringLiteral("appearance/themes/Default"));
+    } else {
+        settings.setValue(QStringLiteral("appearance/themes/%1/fontFamily").arg(selectedTheme), font->currentFont().family());
+        settings.setValue(QStringLiteral("appearance/themes/%1/quoteFontFamily").arg(selectedTheme), quoteFont->currentFont().family());
+        for (int i = 0; i < names.size(); ++i) settings.setValue(QStringLiteral("appearance/themes/%1/%2/%3").arg(selectedTheme, mode, names.at(i)), buttons.at(i)->property("themeColor"));
+    }
     settings.sync(); applyTheme(settings.value(QStringLiteral("appearance/darkMode"), false).toBool()); renderArticle();
     if (!m_currentGroup.isEmpty()) handleHeaders(m_currentGroup, m_currentHeaders);
 }
