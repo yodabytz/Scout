@@ -1,0 +1,47 @@
+#include "gui/mainwindow.h"
+
+#include <QApplication>
+#include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QIcon>
+#include <QMutex>
+#include <QStandardPaths>
+#include <QTextStream>
+
+static QFile *scoutLogFile = nullptr;
+static QMutex scoutLogMutex;
+
+static void scoutMessageHandler(QtMsgType type, const QMessageLogContext &, const QString &message)
+{
+    if (!scoutLogFile || !scoutLogFile->isOpen()) return;
+    QMutexLocker locker(&scoutLogMutex);
+    if (scoutLogFile->size() > 5 * 1024 * 1024) {
+        const auto path = scoutLogFile->fileName();
+        scoutLogFile->close();
+        QFile::remove(path + QStringLiteral(".1"));
+        QFile::rename(path, path + QStringLiteral(".1"));
+        scoutLogFile->open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text);
+    }
+    QTextStream stream(scoutLogFile);
+    stream << QDateTime::currentDateTime().toString(Qt::ISODateWithMs) << " ";
+    switch (type) { case QtDebugMsg: stream << "DEBUG "; break; case QtInfoMsg: stream << "INFO "; break; case QtWarningMsg: stream << "WARN "; break; case QtCriticalMsg: stream << "CRITICAL "; break; case QtFatalMsg: stream << "FATAL "; break; }
+    stream << message << Qt::endl;
+    scoutLogFile->flush();
+}
+
+int main(int argc, char **argv)
+{
+    QApplication app(argc, argv);
+    app.setWindowIcon(QIcon(QStringLiteral(":/icons/scout-icon.png")));
+    QCoreApplication::setOrganizationName(QStringLiteral("Scout"));
+    QCoreApplication::setApplicationName(QStringLiteral("Scout"));
+    QCoreApplication::setApplicationVersion(QStringLiteral("0.1.0"));
+    const auto logDir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    QDir().mkpath(logDir);
+    scoutLogFile = new QFile(logDir + QStringLiteral("/scout.log"), &app);
+    if (scoutLogFile->open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text)) qInstallMessageHandler(scoutMessageHandler);
+    MainWindow window;
+    window.show();
+    return app.exec();
+}

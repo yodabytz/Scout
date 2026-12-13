@@ -1,0 +1,26 @@
+#include "storage/database.h"
+
+#include <QSqlDatabase>
+#include <QTemporaryDir>
+#include <QtTest>
+
+class DatabaseTest : public QObject {
+    Q_OBJECT
+private slots:
+    void storesHeadersAndBodies() {
+        if (!QSqlDatabase::isDriverAvailable(QStringLiteral("QSQLITE")))
+            QSKIP("Qt SQLite driver is not installed in this environment");
+        QTemporaryDir directory;
+        Database database;
+        QVERIFY(database.open(directory.filePath("test.sqlite")));
+        ArticleHeader header; header.number = 1; header.messageId = "<one@example.com>"; header.subject = "Hello";
+        QVERIFY(database.saveGroup("test.group"));
+        QVERIFY(database.saveHeaders("test.group", {header}));
+        QCOMPARE(database.headers("test.group").size(), 1);
+        QVERIFY(database.saveBody(header.messageId, "body"));
+        QCOMPARE(database.body(header.messageId), QByteArray("body"));
+    }
+};
+
+QTEST_MAIN(DatabaseTest)
+#include "test_database.moc"

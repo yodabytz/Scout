@@ -1,0 +1,13 @@
+<RCC>
+    <qresource prefix="/icons">
+        <file>scout-icon.png</file>
+        <file>assets/icons/connect.png</file>
+        <file>assets/icons/settings.png</file>
+        <file>assets/icons/download.png</file>
+        <file>assets/icons/compose.png</file>
+        <file>assets/icons/reply.png</file>
+        <file>assets/icons/post.png</file>
+        <file>assets/icons/tasks.png</file>
+        <file>assets/icons/refetch.png</file>
+    </qresource>
+</RCC>

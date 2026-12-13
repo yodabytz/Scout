@@ -1,0 +1,78 @@
+cmake_minimum_required(VERSION 3.21)
+project(Scout VERSION 0.1.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_AUTOMOC ON)
+set(CMAKE_AUTORCC ON)
+set(CMAKE_AUTOUIC ON)
+
+if(APPLE)
+    # Keep the shared source tree portable. The architecture is selected by the
+    # configure preset so native Silicon builds do not require a universal Qt.
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "12.0" CACHE STRING "Minimum supported macOS version")
+endif()
+
+find_package(Qt6 6.4 REQUIRED COMPONENTS Core Widgets Network Sql Test)
+
+add_library(scout_core
+    src/core/article.h
+    src/core/article.cpp
+    src/core/threading.h
+    src/core/threading.cpp
+    src/core/scoring.h
+    src/core/scoring.cpp
+    src/storage/database.h
+    src/storage/database.cpp
+    src/nntp/nntpclient.h
+    src/nntp/nntpclient.cpp
+    src/tasks/taskmanager.h
+    src/tasks/taskmanager.cpp
+    src/binaries/decoder.h
+    src/binaries/decoder.cpp
+)
+target_include_directories(scout_core PUBLIC src)
+target_link_libraries(scout_core PUBLIC Qt6::Core Qt6::Network Qt6::Sql)
+
+add_executable(scout MACOSX_BUNDLE
+    src/app/main.cpp
+    src/gui/mainwindow.h
+    src/gui/mainwindow.cpp
+    src/gui/settingsdialog.h
+    src/gui/settingsdialog.cpp
+    scout.qrc
+    scout.icns
+)
+target_link_libraries(scout PRIVATE scout_core Qt6::Widgets)
+set_target_properties(scout PROPERTIES
+    MACOSX_BUNDLE_GUI_IDENTIFIER "com.scout.newsreader"
+    MACOSX_BUNDLE_BUNDLE_NAME "Scout"
+    MACOSX_BUNDLE_BUNDLE_VERSION "0.1.0"
+    MACOSX_BUNDLE_SHORT_VERSION_STRING "0.1.0"
+    MACOSX_BUNDLE_ICON_FILE "scout.icns"
+    MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/src/app/Info.plist.in"
+)
+set_source_files_properties(scout.icns PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+
+enable_testing()
+add_executable(scout_article_tests tests/test_article.cpp)
+target_link_libraries(scout_article_tests PRIVATE scout_core Qt6::Test)
+add_test(NAME scout_article_tests COMMAND scout_article_tests)
+
+add_executable(scout_database_tests tests/test_database.cpp)
+target_link_libraries(scout_database_tests PRIVATE scout_core Qt6::Test)
+add_test(NAME scout_database_tests COMMAND scout_database_tests)
+
+add_executable(scout_threading_tests tests/test_threading.cpp)
+target_link_libraries(scout_threading_tests PRIVATE scout_core Qt6::Test)
+add_test(NAME scout_threading_tests COMMAND scout_threading_tests)
+
+add_executable(scout_scoring_tests tests/test_scoring.cpp)
+target_link_libraries(scout_scoring_tests PRIVATE scout_core Qt6::Test)
+add_test(NAME scout_scoring_tests COMMAND scout_scoring_tests)
+
+add_executable(scout_binary_tests tests/test_binary.cpp)
+target_link_libraries(scout_binary_tests PRIVATE scout_core Qt6::Test)
+add_test(NAME scout_binary_tests COMMAND scout_binary_tests)
+
+install(TARGETS scout RUNTIME DESTINATION bin BUNDLE DESTINATION .)

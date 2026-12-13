@@ -1,0 +1,15 @@
+# Local credentials and machine-specific configuration
+MyMac
+.DS_Store
+
+# CMake and Qt build output
+build/
+build-*/
+CMakeUserPresets.json
+
+# Local release backups and staging
+backups/
+release/
+*.dmg
+*.zip
+*.tar.gz
