@@ -1423,6 +1423,11 @@ void MainWindow::followUpToGroup()
         QMessageBox::information(this, tr("Follow Up"), tr("Select an article before following up to a newsgroup."));
         return;
     }
+    if (!m_currentArticle.header.messageId.trimmed().startsWith(QLatin1Char('<')) || !m_currentArticle.header.messageId.trimmed().endsWith(QLatin1Char('>'))) {
+        qCWarning(scoutUiLog) << "Cannot follow up: selected article has no valid Message-ID" << m_currentArticle.header.subject;
+        QMessageBox::warning(this, tr("Cannot Follow Up"), tr("Scout cannot identify the parent article's Message-ID. Refresh the article headers and try again."));
+        return;
+    }
     const auto subject = m_currentArticle.header.subject.startsWith(QStringLiteral("Re:"), Qt::CaseInsensitive) ? m_currentArticle.header.subject : QStringLiteral("Re: ") + m_currentArticle.header.subject;
     const auto quoted = quoteText(QString::fromUtf8(m_currentArticle.body));
     composePost(m_currentGroup, subject, quoted, m_currentArticle.header.messageId, m_currentArticle.header.references);
@@ -1463,6 +1468,7 @@ void MainWindow::composePost(const QString &initialGroup, const QString &initial
         article += "References: " + references.join(QLatin1Char(' ')).toUtf8() + "\r\n";
         article += "In-Reply-To: " + replyToMessageId.trimmed().toUtf8() + "\r\n";
         article += "Followup-To: " + destination.toUtf8() + "\r\n";
+        qCInfo(scoutUiLog) << "Posting follow-up" << title << "group" << destination << "messageId" << replyToMessageId << "references" << references.join(QLatin1Char(' '));
     }
     // Do not invent a client-domain Message-ID. The posting server owns the
     // final globally unique ID; RootBadger uses it to index and thread posts.
