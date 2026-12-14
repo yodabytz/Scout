@@ -17,6 +17,7 @@ public:
     bool saveGroups(const QStringList &names);
     QStringList cachedGroups() const;
     bool saveHeaders(const QString &group, const QVector<ArticleHeader> &headers);
+    bool markGroupRead(const QString &group);
     bool saveBody(const QString &messageId, const QByteArray &body);
     QVector<ArticleHeader> headers(const QString &group) const;
     int unreadCount(const QString &group) const;

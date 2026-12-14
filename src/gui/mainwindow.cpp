@@ -1111,10 +1111,31 @@ void MainWindow::markGroupRead()
     auto headers = group == m_currentGroup ? m_currentHeaders : m_database->headers(group);
     if (headers.isEmpty()) { setStatus(tr("No cached headers for %1.").arg(group)); return; }
     for (auto &header : headers) header.read = true;
-    m_database->saveHeaders(group, headers);
+    // The current article view can intentionally contain only the unread
+    // subset. Mark the entire cached group in one database operation so a
+    // read count never remains behind for rows that were not visible.
+    if (!m_database->markGroupRead(group)) {
+        setStatus(tr("Could not mark %1 read; see the log for details.").arg(group));
+        return;
+    }
+    if (group == m_currentGroup) m_currentHeaders = headers;
     QSettings().setValue(serverSettingKey(QStringLiteral("promptRecent/%1").arg(group)), true);
-    if (group == m_currentGroup) handleHeaders(group, headers);
-    else { item->setText(0, groupLabel(group)); setStatus(tr("Marked %1 articles read in %2.").arg(headers.size()).arg(group)); }
+    updateGroupSubscriptionUi(item);
+    if (group == m_currentGroup) {
+        // Keep the current rows on screen and recolor them as read. Re-entering
+        // the group later will use the unread-only opening view.
+        std::function<void(QTreeWidgetItem *)> gray = [&](QTreeWidgetItem *row) {
+            const int index = row->data(0, Qt::UserRole).toInt();
+            if (index >= 0 && index < m_currentHeaders.size()) {
+                const bool dark = QSettings().value(QStringLiteral("appearance/darkMode"), false).toBool();
+                const QColor color = dark ? QColor(QStringLiteral("#a7b3bf")) : QColor(QStringLiteral("#6b7885"));
+                row->setForeground(0, color); row->setForeground(1, color); row->setForeground(2, color);
+            }
+            for (int child = 0; child < row->childCount(); ++child) gray(row->child(child));
+        };
+        for (int i = 0; i < m_articles->topLevelItemCount(); ++i) gray(m_articles->topLevelItem(i));
+    }
+    setStatus(tr("Marked %1 cached articles read in %2.").arg(headers.size()).arg(group));
 }
 
 void MainWindow::catchUpGroup()

@@ -92,6 +92,16 @@ bool Database::saveHeaders(const QString &group, const QVector<ArticleHeader> &h
     return m_db.commit();
 }
 
+bool Database::markGroupRead(const QString &group)
+{
+    QSqlQuery query(m_db);
+    query.prepare(QStringLiteral("UPDATE articles SET read=1 WHERE group_name=?"));
+    query.addBindValue(group);
+    const bool ok = query.exec();
+    if (!ok) qCWarning(scoutDatabaseLog) << "Marking group read failed" << group << query.lastError().text();
+    return ok;
+}
+
 bool Database::saveBody(const QString &messageId, const QByteArray &body)
 {
     QSqlQuery query(m_db);
