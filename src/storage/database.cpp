@@ -81,7 +81,11 @@ bool Database::saveHeaders(const QString &group, const QVector<ArticleHeader> &h
 {
     if (!m_db.transaction()) { qCWarning(scoutDatabaseLog) << "Unable to begin header transaction" << m_db.lastError().text(); return false; }
     QSqlQuery query(m_db);
-    query.prepare(QStringLiteral("INSERT OR REPLACE INTO articles(group_name, number, subject, author, date, message_id, references_text, bytes, lines, read) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"));
+    // Update overview fields without replacing the row. INSERT OR REPLACE
+    // would delete and recreate the row, wiping the cached body and local
+    // read state every time a group was refreshed.
+    query.prepare(QStringLiteral("INSERT INTO articles(group_name, number, subject, author, date, message_id, references_text, bytes, lines, read) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                                  "ON CONFLICT(group_name, number) DO UPDATE SET subject=excluded.subject, author=excluded.author, date=excluded.date, message_id=excluded.message_id, references_text=excluded.references_text, bytes=excluded.bytes, lines=excluded.lines"));
     for (const auto &article : headers) {
         query.bindValue(0, group); query.bindValue(1, article.number); query.bindValue(2, article.subject);
         query.bindValue(3, article.author); query.bindValue(4, article.date.toString(Qt::ISODate));

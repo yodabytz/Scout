@@ -1,0 +1,83 @@
+set(_scout_bundle "${CMAKE_INSTALL_PREFIX}/scout.app")
+execute_process(
+    COMMAND "@SCOUT_MACDEPLOYQT@" "${_scout_bundle}" -always-overwrite -no-strip
+    RESULT_VARIABLE _scout_macdeploy_result
+    OUTPUT_VARIABLE _scout_macdeploy_stdout
+    ERROR_VARIABLE _scout_macdeploy_stderr
+)
+if(NOT _scout_macdeploy_result EQUAL 0)
+    message(FATAL_ERROR
+        "macdeployqt failed (${_scout_macdeploy_result}):\n${_scout_macdeploy_stdout}\n${_scout_macdeploy_stderr}")
+endif()
+
+# Some Homebrew Qt builds expose QtDBus as a transitive QtGui dependency that
+# macdeployqt does not copy when the application itself does not use QtDBus.
+# QtGui still needs it at launch, so copy and verify it explicitly.
+set(_scout_qtdbus_source "@SCOUT_QT_PREFIX@/lib/QtDBus.framework")
+set(_scout_qtdbus_target "${_scout_bundle}/Contents/Frameworks/QtDBus.framework")
+if(EXISTS "${_scout_qtdbus_source}/Versions/A/QtDBus" AND NOT EXISTS "${_scout_qtdbus_target}/Versions/A/QtDBus")
+    execute_process(
+        COMMAND ditto "${_scout_qtdbus_source}" "${_scout_qtdbus_target}"
+        RESULT_VARIABLE _scout_qtdbus_copy_result
+    )
+    if(NOT _scout_qtdbus_copy_result EQUAL 0)
+        message(FATAL_ERROR "Unable to copy QtDBus into the Scout bundle with ditto")
+    endif()
+endif()
+if(NOT EXISTS "${_scout_qtdbus_target}/Versions/A/QtDBus")
+    message(FATAL_ERROR "The Scout bundle is missing QtDBus, required by its QtGui framework")
+endif()
+
+# Homebrew's QtGui on macOS links QtDBus, and QtDBus in turn links dbus using
+# an absolute Homebrew path. Bundle that small runtime library and rewrite the
+# dependency so the app does not depend on Homebrew being installed on users'
+# Macs.
+set(_scout_dbus_source "@SCOUT_DBUS_LIBRARY@")
+set(_scout_dbus_target "${_scout_bundle}/Contents/Frameworks/libdbus-1.3.dylib")
+if(NOT EXISTS "${_scout_dbus_source}")
+    message(FATAL_ERROR "The Scout bundle source libdbus library is missing: ${_scout_dbus_source}")
+endif()
+execute_process(
+    COMMAND "@CMAKE_COMMAND@" -E copy_if_different "${_scout_dbus_source}" "${_scout_dbus_target}"
+    RESULT_VARIABLE _scout_dbus_copy_result
+)
+if(NOT _scout_dbus_copy_result EQUAL 0)
+    message(FATAL_ERROR "Unable to copy libdbus into the Scout bundle")
+endif()
+execute_process(
+    COMMAND install_name_tool -id "@rpath/libdbus-1.3.dylib" "${_scout_dbus_target}"
+    RESULT_VARIABLE _scout_dbus_id_result
+)
+if(NOT _scout_dbus_id_result EQUAL 0)
+    message(FATAL_ERROR "Unable to set the bundled libdbus install name")
+endif()
+
+file(GLOB _scout_qtdbus_binaries
+    "${_scout_qtdbus_target}/QtDBus"
+    "${_scout_qtdbus_target}/Versions/*/QtDBus"
+)
+foreach(_scout_qtdbus_binary IN LISTS _scout_qtdbus_binaries)
+    execute_process(
+        COMMAND install_name_tool
+            -id "@rpath/QtDBus.framework/Versions/A/QtDBus"
+            -change "@SCOUT_DBUS_LIBRARY@" "@rpath/libdbus-1.3.dylib"
+            -change "@SCOUT_QT_PREFIX@/lib/QtDBus.framework/Versions/A/QtDBus" "@rpath/QtDBus.framework/Versions/A/QtDBus"
+            "${_scout_qtdbus_binary}"
+        RESULT_VARIABLE _scout_qtdbus_rewrite_result
+    )
+    if(NOT _scout_qtdbus_rewrite_result EQUAL 0)
+        message(FATAL_ERROR "Unable to rewrite QtDBus dependencies in ${_scout_qtdbus_binary}")
+    endif()
+endforeach()
+
+# A release bundle must not contain a dependency on the build machine's
+# Homebrew DBus installation. This catches incomplete framework copies before
+# the app is handed to a user.
+execute_process(
+    COMMAND otool -L ${_scout_qtdbus_binaries}
+    OUTPUT_VARIABLE _scout_qtdbus_deps
+    ERROR_VARIABLE _scout_qtdbus_deps_error
+)
+if(_scout_qtdbus_deps MATCHES "/usr/local/opt/dbus|/opt/homebrew/opt/dbus")
+    message(FATAL_ERROR "The Scout bundle still references an external Homebrew DBus library:\n${_scout_qtdbus_deps}")
+endif()

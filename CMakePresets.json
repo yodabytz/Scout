@@ -29,6 +29,16 @@
       }
     },
     {
+      "name": "macos-catalina-x86_64-release",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build-macos-catalina-x86_64",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_OSX_ARCHITECTURES": "x86_64",
+        "CMAKE_OSX_DEPLOYMENT_TARGET": "10.15"
+      }
+    },
+    {
       "name": "macos-universal-release",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build-macos-universal",
@@ -43,12 +53,14 @@
     { "name": "linux-debug", "configurePreset": "linux-debug" },
     { "name": "macos-arm64-release", "configurePreset": "macos-arm64-release" },
     { "name": "macos-x86_64-release", "configurePreset": "macos-x86_64-release" },
+    { "name": "macos-catalina-x86_64-release", "configurePreset": "macos-catalina-x86_64-release" },
     { "name": "macos-universal-release", "configurePreset": "macos-universal-release" }
   ],
   "testPresets": [
     { "name": "linux-debug", "configurePreset": "linux-debug", "output": { "outputOnFailure": true } },
     { "name": "macos-arm64-release", "configurePreset": "macos-arm64-release", "output": { "outputOnFailure": true } },
     { "name": "macos-x86_64-release", "configurePreset": "macos-x86_64-release", "output": { "outputOnFailure": true } },
+    { "name": "macos-catalina-x86_64-release", "configurePreset": "macos-catalina-x86_64-release", "output": { "outputOnFailure": true } },
     { "name": "macos-universal-release", "configurePreset": "macos-universal-release", "output": { "outputOnFailure": true } }
   ]
 }

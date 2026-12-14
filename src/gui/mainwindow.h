@@ -2,6 +2,7 @@
 
 #include "core/article.h"
 #include "core/scoring.h"
+#include "binaries/decoder.h"
 
 #include <QMainWindow>
 
@@ -20,6 +21,7 @@ class QLabel;
 class Database;
 class NntpClient;
 class SettingsDialog;
+class QTimer;
 
 class MainWindow final : public QMainWindow {
     Q_OBJECT
@@ -40,6 +42,7 @@ private slots:
     void showError(const QString &message);
     void applyFilter();
     void fetchSelectedArticle();
+    void saveDecodedAttachment();
     void showTasks();
     void connectServer();
     void toggleAllHeaders();
@@ -79,11 +82,15 @@ private:
     QString profileSettingKey(const QString &key) const;
     QString serverSettingKey(const QString &key) const;
     QString serverScopeId() const;
+    QString databaseGroup(const QString &group) const;
     bool isSubscribed(const QString &group) const;
     void updateGroupSubscriptionUi(QTreeWidgetItem *item);
     void pruneSubscriptionsToDirectory();
     void loadScoreRules();
+    void persistScoreRules();
     void refreshArticleScores();
+    void requestNextBinaryPart();
+    void finishBinaryDownload();
     QTreeWidget *m_groups;
     QTreeWidget *m_articles;
     QTextBrowser *m_reader;
@@ -92,6 +99,7 @@ private:
     QComboBox *m_viewFilter;
     QTableWidget *m_tasks;
     QLineEdit *m_groupSearch;
+    QTimer *m_groupSearchTimer;
     QComboBox *m_groupView;
     QComboBox *m_profileSwitcher;
     QProgressBar *m_activity;
@@ -112,6 +120,8 @@ private:
     int m_headerRefreshIndex = 0;
     bool m_refreshingSubscriptions = false;
     bool m_directoryRefreshOnConnect = false;
+    bool m_subscriptionClickInProgress = false;
+    bool m_expandingThread = false;
     bool m_userSelectedGroup = false;
     bool m_recentSampleOnly = false;
     qint64 m_lastServerLow = 0;
@@ -119,4 +129,10 @@ private:
     int m_articleSortColumn = 5;
     Qt::SortOrder m_articleSortOrder = Qt::DescendingOrder;
     QVector<ScoreRule> m_scoreRules;
+    bool m_binaryQueueActive = false;
+    QVector<qint64> m_binaryArticleNumbers;
+    QVector<BinaryPart> m_binaryParts;
+    int m_binaryQueueIndex = 0;
+    int m_binaryRetryCount = 0;
+    QString m_binaryGroup;
 };

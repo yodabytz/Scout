@@ -4,12 +4,17 @@
 #include "settingsdialog.h"
 #include "storage/database.h"
 #include "core/threading.h"
+#include "binaries/decoder.h"
 
 #include <QApplication>
 #include <QDir>
 #include <QDateTime>
 #include <QColorDialog>
 #include <QDesktopServices>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QSaveFile>
+#include <QSet>
 #include <QHeaderView>
 #include <QHBoxLayout>
 #include <QImage>
@@ -22,6 +27,7 @@
 #include <QLineEdit>
 #include <QComboBox>
 #include <QCloseEvent>
+#include <QClipboard>
 #include <QCryptographicHash>
 #include <QDockWidget>
 #include <QProgressBar>
@@ -59,6 +65,36 @@
 Q_LOGGING_CATEGORY(scoutUiLog, "scout.ui")
 
 namespace {
+QString linkifyEscapedText(const QString &escaped)
+{
+    static const QRegularExpression urlPattern(
+        QStringLiteral("((?:https?|ftp|mailto|news):[^\\s<>\\\"]+|www\\.[^\\s<>\\\"]+)")
+    );
+    QString result;
+    result.reserve(escaped.size() + 64);
+    int cursor = 0;
+    auto matches = urlPattern.globalMatch(escaped);
+    while (matches.hasNext()) {
+        const auto match = matches.next();
+        result += escaped.mid(cursor, match.capturedStart() - cursor);
+        QString visible = match.captured(1);
+        while (!visible.isEmpty() && QStringLiteral(".,;:!?)]}").contains(visible.back())) visible.chop(1);
+        if (visible.isEmpty()) {
+            result += match.captured(1);
+        } else {
+            const QString href = visible.startsWith(QStringLiteral("www."), Qt::CaseInsensitive)
+                ? QStringLiteral("https://") + visible
+                : visible;
+            result += QStringLiteral("<a href=\"%1\" style=\"color:#4d9fe6; text-decoration:underline;\">%2</a>")
+                .arg(href, visible);
+            result += match.captured(1).mid(visible.size());
+        }
+        cursor = match.capturedEnd();
+    }
+    result += escaped.mid(cursor);
+    return result;
+}
+
 struct InlineImagePart {
     QString mimeType;
     QByteArray data;
@@ -114,6 +150,27 @@ static QByteArray decodeMimeTransfer(const QByteArray &payload, const QByteArray
     if (encoding.trimmed().compare("base64", Qt::CaseInsensitive) == 0) return QByteArray::fromBase64(payload);
     if (encoding.trimmed().compare("quoted-printable", Qt::CaseInsensitive) == 0) return decodeQuotedPrintable(payload);
     return payload;
+}
+
+static QMap<QString, QString> normalizedArticleFields(const QStringList &rawHeaders)
+{
+    QMap<QString, QString> fields;
+    QString currentName;
+    for (const auto &rawLine : rawHeaders) {
+        const QString line = rawLine.trimmed();
+        if ((rawLine.startsWith(QLatin1Char(' ')) || rawLine.startsWith(QLatin1Char('\t'))) && !currentName.isEmpty()) {
+            fields[currentName] += QLatin1Char(' ') + line;
+            continue;
+        }
+        const int colon = rawLine.indexOf(QLatin1Char(':'));
+        if (colon <= 0) {
+            currentName.clear();
+            continue;
+        }
+        currentName = rawLine.left(colon).trimmed().toLower();
+        fields[currentName] = rawLine.mid(colon + 1).trimmed();
+    }
+    return fields;
 }
 
 static QString mimeBaseType(const QByteArray &value)
@@ -271,7 +328,11 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_database(new Da
     if (m_articleSortOrder != Qt::AscendingOrder && m_articleSortOrder != Qt::DescendingOrder) m_articleSortOrder = Qt::DescendingOrder;
     m_articles->header()->setSortIndicator(m_articleSortColumn, m_articleSortOrder); m_articles->header()->setSortIndicatorShown(true);
     m_articles->setItemDelegateForColumn(0, new ThreadTreeDelegate(m_articles));
-    m_reader = new QTextBrowser; m_reader->setOpenExternalLinks(false); m_reader->setFontFamily(QStringLiteral("Menlo")); m_reader->setFrameShape(QFrame::NoFrame);
+    m_reader = new QTextBrowser; m_reader->setOpenExternalLinks(false); m_reader->setOpenLinks(false); m_reader->setFontFamily(QStringLiteral("Menlo")); m_reader->setFrameShape(QFrame::NoFrame);
+    connect(m_reader, &QTextBrowser::anchorClicked, this, [](const QUrl &url) {
+        qCInfo(scoutUiLog) << "Opening article link" << url;
+        QDesktopServices::openUrl(url);
+    });
     auto *articleHeader = new QWidget; articleHeader->setObjectName(QStringLiteral("articleHeader")); auto *articleHeaderLayout = new QHBoxLayout(articleHeader); articleHeaderLayout->setContentsMargins(10, 6, 8, 6); articleHeaderLayout->setSpacing(8);
     m_articleMeta = new QLabel(tr("Select an article to read")); m_articleMeta->setObjectName(QStringLiteral("articleMeta"));
     m_headerToggle = new QToolButton; m_headerToggle->setObjectName(QStringLiteral("headerToggle")); m_headerToggle->setText(tr("Headers")); m_headerToggle->setToolTip(tr("Show basic or all article headers")); m_headerToggle->setCheckable(true); m_headerToggle->setAutoRaise(true);
@@ -303,9 +364,19 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_database(new Da
     m_filter = new QLineEdit(toolbar); m_filter->setPlaceholderText(tr("Filter subject or author…")); m_filter->setClearButtonEnabled(true); m_filter->setMaximumWidth(280); toolbar->addWidget(m_filter);
     connect(m_filter, &QLineEdit::textChanged, this, &MainWindow::applyFilter); connect(m_viewFilter, &QComboBox::currentTextChanged, this, &MainWindow::applyFilter);
     connect(m_headerToggle, &QToolButton::clicked, this, &MainWindow::toggleAllHeaders);
-    connect(m_groups, &QTreeWidget::itemClicked, this, &MainWindow::selectGroup);
+    connect(m_groups, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem *item, int column) {
+        // Checking a group subscribes it; it must not also open the group or
+        // trigger the initial header-count prompt.
+        if (m_subscriptionClickInProgress) {
+            m_subscriptionClickInProgress = false;
+            return;
+        }
+        selectGroup(item, column);
+    });
     connect(m_groups, &QTreeWidget::itemChanged, this, [this](QTreeWidgetItem *item, int column) {
         if (!item || column != 0 || item->checkState(0) != Qt::Checked || isSubscribed(item->data(0, Qt::UserRole).toString())) return;
+        m_subscriptionClickInProgress = true;
+        QTimer::singleShot(250, this, [this] { m_subscriptionClickInProgress = false; });
         const auto group = item->data(0, Qt::UserRole).toString();
         QSettings().setValue(serverSettingKey(QStringLiteral("subscriptions/%1").arg(group)), true);
         updateGroupSubscriptionUi(item);
@@ -314,7 +385,11 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_database(new Da
     });
     auto *getShortcut = new QShortcut(QKeySequence(QStringLiteral("g")), this); getShortcut->setContext(Qt::WidgetWithChildrenShortcut); connect(getShortcut, &QShortcut::activated, this, [this] { if (qobject_cast<QLineEdit *>(qApp->focusWidget()) || qobject_cast<QTextEdit *>(qApp->focusWidget())) return; getNewSelectedGroupHeaders(); });
     auto *catchUpShortcut = new QShortcut(QKeySequence(QStringLiteral("c")), this); catchUpShortcut->setContext(Qt::WidgetWithChildrenShortcut); connect(catchUpShortcut, &QShortcut::activated, this, [this] { if (qobject_cast<QLineEdit *>(qApp->focusWidget()) || qobject_cast<QTextEdit *>(qApp->focusWidget())) return; markGroupRead(); });
-    connect(m_groupSearch, &QLineEdit::textChanged, this, &MainWindow::filterGroups);
+    m_groupSearchTimer = new QTimer(this);
+    m_groupSearchTimer->setSingleShot(true);
+    m_groupSearchTimer->setInterval(180);
+    connect(m_groupSearchTimer, &QTimer::timeout, this, [this] { filterGroups(m_groupSearch->text()); });
+    connect(m_groupSearch, &QLineEdit::textChanged, this, [this] { m_groupSearchTimer->start(); });
     connect(m_groupView, &QComboBox::currentTextChanged, this, [this] { filterGroups(m_groupSearch->text()); });
     connect(m_articles, &QTreeWidget::itemClicked, this, &MainWindow::selectArticle);
     connect(m_articles, &QTreeWidget::itemActivated, this, [this](QTreeWidgetItem *item, int) {
@@ -333,6 +408,8 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_database(new Da
     });
     connect(m_articles, &QTreeWidget::itemExpanded, this, [this](QTreeWidgetItem *item) {
         if (!item) return;
+        if (m_expandingThread) return;
+        m_expandingThread = true;
         qCInfo(scoutUiLog) << "Thread expansion requested" << item->text(0)
                            << "children" << item->childCount()
                            << "root" << !item->parent();
@@ -349,6 +426,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_database(new Da
         }
         updateThreadMarker(item);
         for (int i = 0; i < item->childCount(); ++i) updateThreadMarker(item->child(i));
+        m_expandingThread = false;
     });
     connect(m_articles, &QTreeWidget::itemCollapsed, this, [this](QTreeWidgetItem *item) {
         if (!item->parent()) {
@@ -375,10 +453,99 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_database(new Da
     m_groups->addAction(tr("Mark Group Read"), this, &MainWindow::markGroupRead);
     m_groups->addAction(tr("Catch Up Group"), this, &MainWindow::catchUpGroup);
     m_groups->addAction(tr("Retrieve Headers for Group…"), this, &MainWindow::retrieveAllGroupHeaders);
-    m_articles->setContextMenuPolicy(Qt::ActionsContextMenu);
-    m_articles->addAction(tr("Fetch/Refresh Body"), this, &MainWindow::fetchSelectedArticle);
-    m_articles->addAction(tr("Mark Read"), [this] { if (auto *item = m_articles->currentItem()) markArticleRead(item->data(0, Qt::UserRole).toInt()); });
-    m_articles->addAction(tr("Reply by Email"), this, &MainWindow::replyByEmail);
+    m_articles->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_articles, &QTreeWidget::customContextMenuRequested, this, [this](const QPoint &position) {
+        auto *item = m_articles->itemAt(position);
+        if (!item) return;
+        m_articles->setCurrentItem(item);
+        const int row = item->data(0, Qt::UserRole).toInt();
+        if (row < 0 || row >= m_currentHeaders.size()) return;
+        const auto header = m_currentHeaders.at(row);
+        QMenu menu(this);
+        menu.addAction(tr("Fetch/Refresh Body"), this, &MainWindow::fetchSelectedArticle);
+        menu.addAction(tr("Mark Read"), this, [this, row] { markArticleRead(row); });
+        menu.addAction(tr("Reply by Email"), this, &MainWindow::replyByEmail);
+        menu.addSeparator();
+        auto *kill = menu.addAction(tr("Create Killfile Rule…"));
+        connect(kill, &QAction::triggered, this, [this, header] {
+            QDialog dialog(this);
+            dialog.setWindowTitle(tr("Create Killfile Rule"));
+            dialog.resize(620, 260);
+            auto *form = new QFormLayout(&dialog);
+            auto *field = new QComboBox(&dialog);
+            field->addItem(tr("Subject"), QVariant::fromValue(static_cast<int>(ScoreRule::Subject)));
+            field->addItem(tr("Author / From"), QVariant::fromValue(static_cast<int>(ScoreRule::Author)));
+            field->addItem(tr("Group"), QVariant::fromValue(static_cast<int>(ScoreRule::Group)));
+            field->addItem(tr("Message-ID"), QVariant::fromValue(static_cast<int>(ScoreRule::MessageId)));
+            field->addItem(tr("Specific header"), QVariant::fromValue(static_cast<int>(ScoreRule::Header)));
+            QMap<QString, QString> values;
+            values.insert(tr("Subject"), header.subject);
+            values.insert(tr("From"), header.author);
+            values.insert(tr("Newsgroups"), m_currentGroup);
+            values.insert(tr("Message-ID"), header.messageId);
+            for (auto it = header.fields.cbegin(); it != header.fields.cend(); ++it) values.insert(it.key(), it.value());
+            for (auto it = values.cbegin(); it != values.cend(); ++it) {
+                if (it.value().trimmed().isEmpty()) continue;
+                field->addItem(tr("Header: %1").arg(it.key()), QVariant::fromValue(static_cast<int>(ScoreRule::Header)));
+                field->setItemData(field->count() - 1, it.key(), Qt::UserRole + 1);
+                field->setItemData(field->count() - 1, it.value(), Qt::UserRole + 2);
+            }
+            form->addRow(tr("Match field:"), field);
+            auto *headerName = new QLineEdit(&dialog);
+            form->addRow(tr("Header name:"), headerName);
+            auto *pattern = new QLineEdit(&dialog);
+            form->addRow(tr("Value or pattern:"), pattern);
+            auto *copy = new QPushButton(tr("Copy current value"), &dialog);
+            form->addRow(QString(), copy);
+            auto *mode = new QComboBox(&dialog);
+            mode->addItem(tr("Contains"), ScoreRule::Contains); mode->addItem(tr("Exact"), ScoreRule::Exact);
+            mode->addItem(tr("Wildcard (use * and ?)"), ScoreRule::Wildcard); mode->addItem(tr("Regular expression"), ScoreRule::RegularExpression);
+            mode->setCurrentIndex(2);
+            form->addRow(tr("Matching:"), mode);
+            auto *scope = new QComboBox(&dialog);
+            scope->addItem(tr("Global — all groups"), QString());
+            scope->addItem(tr("Only %1").arg(m_currentGroup), m_currentGroup);
+            form->addRow(tr("Scope:"), scope);
+            auto updateValue = [field, headerName, pattern] {
+                const int index = field->currentIndex();
+                const int kind = field->currentData().toInt();
+                headerName->setText(kind == ScoreRule::Header ? field->itemData(index, Qt::UserRole + 1).toString() : QString());
+                pattern->setText(field->itemData(index, Qt::UserRole + 2).toString());
+            };
+            connect(field, &QComboBox::currentIndexChanged, &dialog, updateValue);
+            connect(copy, &QPushButton::clicked, &dialog, [pattern] { QApplication::clipboard()->setText(pattern->text()); });
+            updateValue();
+            auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+            form->addRow(buttons);
+            connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+            connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+            if (dialog.exec() != QDialog::Accepted || pattern->text().trimmed().isEmpty()) return;
+            ScoreRule rule;
+            rule.field = static_cast<ScoreRule::Field>(field->currentData().toInt());
+            rule.headerName = headerName->text().trimmed();
+            rule.pattern = pattern->text();
+            rule.matchMode = static_cast<ScoreRule::MatchMode>(mode->currentData().toInt());
+            rule.action = ScoreRule::Kill;
+            rule.groupScope = scope->currentData().toString();
+            m_scoreRules.append(rule);
+            persistScoreRules();
+            refreshArticleScores();
+            setStatus(tr("Killfile rule saved; current articles remain visible until the next refresh."));
+        });
+        auto *ignore = menu.addAction(tr("Ignore this subthread"));
+        connect(ignore, &QAction::triggered, this, [this, header] {
+            if (header.messageId.isEmpty()) return;
+            ScoreRule rule;
+            rule.field = ScoreRule::MessageId;
+            rule.pattern = header.messageId;
+            rule.matchMode = ScoreRule::Exact;
+            rule.action = ScoreRule::IgnoreSubthread;
+            m_scoreRules.append(rule);
+            persistScoreRules();
+            setStatus(tr("Subthread ignore rule added; current articles remain visible until the next refresh."));
+        });
+        menu.exec(m_articles->viewport()->mapToGlobal(position));
+    });
     QTimer::singleShot(0, this, &MainWindow::connectOnStartup);
     const QSettings saved;
     if (saved.contains(QStringLiteral("window/geometry"))) restoreGeometry(saved.value(QStringLiteral("window/geometry")).toByteArray());
@@ -437,7 +604,7 @@ void MainWindow::createMenus()
     server->addSeparator(); server->addAction(tr("Quit"), qApp, &QApplication::quit, QKeySequence::Quit);
     auto *view = menuBar()->addMenu(tr("View")); view->addAction(tr("Zoom Article"), [this] { m_articles->setVisible(!m_articles->isVisible()); }); view->addAction(tr("Task Manager"), this, &MainWindow::showTasks); view->addAction(tr("Customize Theme…"), this, &MainWindow::customizeTheme); view->addAction(tr("Scoring Rules…"), this, &MainWindow::configureScoring);
     auto *darkMode = view->addAction(tr("Dark Mode")); darkMode->setCheckable(true); darkMode->setChecked(QSettings().value(QStringLiteral("appearance/darkMode"), false).toBool()); connect(darkMode, &QAction::toggled, this, &MainWindow::applyTheme);
-    auto *article = menuBar()->addMenu(tr("Article")); article->addAction(tr("Fetch/Refresh Selected Body"), this, &MainWindow::fetchSelectedArticle); article->addAction(tr("Reply by Email"), this, &MainWindow::replyByEmail); auto *headersAction = article->addAction(tr("Show All Headers")); headersAction->setCheckable(true); connect(headersAction, &QAction::toggled, this, [this](bool checked) { if (m_showAllHeaders != checked) toggleAllHeaders(); }); article->addAction(tr("Mark Read"), [this] { if (auto *item = m_articles->currentItem()) markArticleRead(item->data(0, Qt::UserRole).toInt()); });
+    auto *article = menuBar()->addMenu(tr("Article")); article->addAction(tr("Fetch/Refresh Selected Body"), this, &MainWindow::fetchSelectedArticle); article->addAction(tr("Save Decoded Binary…"), this, &MainWindow::saveDecodedAttachment); article->addAction(tr("Reply by Email"), this, &MainWindow::replyByEmail); auto *headersAction = article->addAction(tr("Show All Headers")); headersAction->setCheckable(true); connect(headersAction, &QAction::toggled, this, [this](bool checked) { if (m_showAllHeaders != checked) toggleAllHeaders(); }); article->addAction(tr("Mark Read"), [this] { if (auto *item = m_articles->currentItem()) markArticleRead(item->data(0, Qt::UserRole).toInt()); });
     auto *post = menuBar()->addMenu(tr("Post")); post->addAction(tr("New Post…"), this, &MainWindow::newPost); post->addAction(tr("Follow Up to Newsgroup"), this, &MainWindow::followUpToGroup); post->addAction(tr("Reply by Email"), this, &MainWindow::replyByEmail);
     auto *help = menuBar()->addMenu(tr("Help")); help->addAction(tr("Scout Help Center…"), this, &MainWindow::showHelpCenter); help->addAction(tr("Open Log Folder"), this, &MainWindow::openLogFolder); help->addAction(tr("About Scout"), this, [this] { QMessageBox::about(this, tr("About Scout"), tr("Scout is a modern, portable Usenet reader inspired by Forte Agent and Pan.")); });
     applyTheme(darkMode->isChecked());
@@ -581,7 +748,9 @@ void MainWindow::handleGroups(const QStringList &groups)
     m_allGroups = groups;
     QSettings settings; settings.setValue(serverSettingKey(QStringLiteral("groupDirectory")), groups);
     pruneSubscriptionsToDirectory();
-    m_database->saveGroups(groups);
+    // The searchable directory is already persisted in the server-scoped
+    // QSettings cache above. Avoid inserting tens of thousands of rows on the
+    // GUI thread every time a server sends LIST ACTIVE.
     m_groupInsertIndex = 0;
     m_groups->clear();
     filterGroups(m_groupSearch->text());
@@ -649,7 +818,7 @@ void MainWindow::updateGroupSubscriptionUi(QTreeWidgetItem *item)
     item->setFlags(flags);
     if (!subscribed) item->setCheckState(0, Qt::Unchecked);
     item->setText(0, groupLabel(group));
-    const int unread = subscribed ? m_database->unreadCount(group) : 0;
+    const int unread = subscribed ? m_database->unreadCount(databaseGroup(group)) : 0;
     item->setText(1, unread > 0 ? QString::number(unread) : QString());
     item->setTextAlignment(1, Qt::AlignRight | Qt::AlignVCenter);
     const bool dark = QSettings().value(QStringLiteral("appearance/darkMode"), false).toBool();
@@ -666,7 +835,7 @@ void MainWindow::selectGroup(QTreeWidgetItem *item, int)
     m_currentGroup = item->data(0, Qt::UserRole).toString(); m_activity->setRange(0, 0); setStatus(tr("Retrieving new headers for %1…").arg(m_currentGroup));
     // Group navigation is unread-first: the count in the group pane is the
     // number of rows the user should see immediately.
-    if (m_viewFilter) m_viewFilter->setCurrentIndex(m_database->unreadCount(m_currentGroup) > 0 ? 1 : 0);
+    if (m_viewFilter) m_viewFilter->setCurrentIndex(m_database->unreadCount(databaseGroup(m_currentGroup)) > 0 ? 1 : 0);
     const qint64 highWater = QSettings().value(serverSettingKey(QStringLiteral("highWater/%1").arg(m_currentGroup)), 0).toLongLong();
     if (highWater == 0) {
         bool ok = false; const int count = QInputDialog::getInt(this, tr("Initial Header Retrieval"), tr("How many recent headers should Scout retrieve?"), 100, 1, 1000000, 1, &ok);
@@ -680,8 +849,8 @@ void MainWindow::handleHeaders(const QString &group, const QVector<ArticleHeader
     const bool displayGroup = m_userSelectedGroup && group == m_currentGroup;
     QSettings settings;
     const auto recentPromptKey = serverSettingKey(QStringLiteral("promptRecent/%1").arg(group));
-    const bool hasCachedHeaders = !m_database->headers(group).isEmpty();
-    const int cachedUnread = m_database->unreadCount(group);
+    const bool hasCachedHeaders = !m_database->headers(databaseGroup(group)).isEmpty();
+    const int cachedUnread = m_database->unreadCount(databaseGroup(group));
     const bool userInitiatedRefresh = !m_refreshingSubscriptions;
     const bool noNewWithUnread = displayGroup && userInitiatedRefresh && headers.isEmpty() && cachedUnread > 0;
     const bool noNewAfterRead = displayGroup && userInitiatedRefresh && headers.isEmpty() && hasCachedHeaders
@@ -724,7 +893,7 @@ void MainWindow::handleHeaders(const QString &group, const QVector<ArticleHeader
         return;
     }
     QVector<ArticleHeader> merged = (displayGroup && m_recentSampleOnly)
-        ? headers : m_database->headers(group);
+        ? headers : m_database->headers(databaseGroup(group));
     for (const auto &incoming : headers) {
         if (displayGroup && m_recentSampleOnly) break;
         bool replaced = false;
@@ -732,10 +901,37 @@ void MainWindow::handleHeaders(const QString &group, const QVector<ArticleHeader
         if (!replaced) merged.append(incoming);
     }
     std::sort(merged.begin(), merged.end(), [](const ArticleHeader &left, const ArticleHeader &right) { return left.number > right.number; });
+    int killedCount = 0;
+    QSet<QString> ignoredSubthreads;
+    auto referencesContain = [](const QString &references, const QSet<QString> &ids) {
+        const auto tokens = references.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts);
+        for (const auto &token : tokens) if (ids.contains(token)) return true;
+        return false;
+    };
+    QVector<ArticleHeader> ruleVisible;
+    ruleVisible.reserve(merged.size());
+    // Collect branch roots before filtering. Headers are displayed newest-first,
+    // so a descendant can arrive before the article whose rule hides its branch.
+    for (const auto &candidate : merged) {
+        const auto result = evaluateArticleRules(candidate, group, candidate.fields, {}, m_scoreRules);
+        if (result.ignoreSubthread && !candidate.messageId.isEmpty()) ignoredSubthreads.insert(candidate.messageId);
+    }
+    for (const auto &candidate : merged) {
+        const auto result = evaluateArticleRules(candidate, group, candidate.fields, {}, m_scoreRules);
+        const bool isIgnoredDescendant = referencesContain(candidate.references, ignoredSubthreads);
+        if (result.killed || isIgnoredDescendant || result.ignoreSubthread) {
+            ++killedCount;
+            continue;
+        }
+        ruleVisible.append(candidate);
+    }
+    merged = ruleVisible;
     qint64 highWater = QSettings().value(serverSettingKey(QStringLiteral("highWater/%1").arg(group)), 0).toLongLong();
     for (const auto &header : headers) highWater = qMax(highWater, header.number);
     if (highWater > 0) QSettings().setValue(serverSettingKey(QStringLiteral("highWater/%1").arg(group)), highWater);
-    m_database->saveHeaders(group, merged);
+    // Persist only the server's new/updated overview rows. The database
+    // upsert preserves local read flags and cached article bodies.
+    m_database->saveHeaders(databaseGroup(group), headers);
     auto finishSubscriptionRefresh = [&] {
         if (m_refreshingSubscriptions && m_headerRefreshIndex < m_headerRefreshQueue.size() && m_headerRefreshQueue.at(m_headerRefreshIndex) == group) {
             ++m_headerRefreshIndex;
@@ -752,6 +948,7 @@ void MainWindow::handleHeaders(const QString &group, const QVector<ArticleHeader
     m_recentSampleOnly = false;
     if (displayGroup && !headers.isEmpty()) settings.setValue(recentPromptKey, false);
     filterGroups(m_groupSearch->text());
+    m_articles->setUpdatesEnabled(false);
     m_articles->clear(); m_articles->setColumnCount(6); m_articles->setHeaderLabels({tr("Subject"), tr("Thread"), tr("Score"), tr("Author"), tr("Lines"), tr("Date")});
     const QVector<ArticleHeader> displayedHeaders = (displayGroup && m_viewFilter && m_viewFilter->currentIndex() == 1)
         ? [&] { QVector<ArticleHeader> unread; for (const auto &article : merged) if (!article.read) unread.append(article); return unread; }()
@@ -782,7 +979,7 @@ void MainWindow::handleHeaders(const QString &group, const QVector<ArticleHeader
         item->setText(0, a.subject);
         const int replies = descendantCount(index);
         item->setData(0, Qt::UserRole + 1, replies);
-        item->setText(2, QString::number(scoreArticle(a, m_scoreRules))); item->setText(3, a.author); item->setText(4, QString::number(a.lines)); item->setText(5, a.date.toString(QStringLiteral("yy/MM/dd HH:mm")));
+        item->setText(2, QString::number(evaluateArticleRules(a, group, a.fields, {}, m_scoreRules).score)); item->setText(3, a.author); item->setText(4, QString::number(a.lines)); item->setText(5, a.date.toString(QStringLiteral("yy/MM/dd HH:mm")));
         item->setTextAlignment(1, Qt::AlignCenter); item->setTextAlignment(2, Qt::AlignRight | Qt::AlignVCenter); item->setTextAlignment(4, Qt::AlignRight | Qt::AlignVCenter);
         const bool dark = QSettings().value(QStringLiteral("appearance/darkMode"), false).toBool();
         const QColor unreadColor = dark ? QColor(QStringLiteral("#e5f1ff")) : QColor(QStringLiteral("#124f8d"));
@@ -823,10 +1020,11 @@ void MainWindow::handleHeaders(const QString &group, const QVector<ArticleHeader
     // Reapply the header-selected order after rebuilding the article tree.
     // QTreeWidget sorts sibling sets while retaining each parent/child link.
     m_articles->sortItems(m_articleSortColumn, m_articleSortOrder);
+    m_articles->setUpdatesEnabled(true);
     if (noNewWithUnread) setStatus(tr("No new articles; showing %1 unread cached articles in %2.").arg(cachedUnread).arg(group));
     else if (noNewNormal) setStatus(tr("No new articles in %1.").arg(group));
-    else setStatus(tr("Retrieved %1 headers; showing %2 cached headers in %3.")
-                       .arg(headers.size()).arg(merged.size()).arg(group));
+    else setStatus(tr("Retrieved %1 headers; showing %2 cached headers in %3 (%4 killfile matches hidden).")
+                       .arg(headers.size()).arg(merged.size()).arg(group).arg(killedCount));
     m_activity->setRange(0, 1); m_activity->setValue(1);
     m_tasks->insertRow(m_tasks->rowCount()); m_tasks->setItem(m_tasks->rowCount()-1, 0, new QTableWidgetItem(tr("Headers: %1").arg(group))); m_tasks->setItem(m_tasks->rowCount()-1, 1, new QTableWidgetItem(tr("Complete"))); m_tasks->setItem(m_tasks->rowCount()-1, 2, new QTableWidgetItem(tr("%1 articles").arg(headers.size())));
     applyFilter();
@@ -922,19 +1120,56 @@ void MainWindow::expandThreadFully(QTreeWidgetItem *item)
 
 void MainWindow::handleArticle(const Article &article)
 {
-    m_currentArticle = article; renderArticle();
-    if (!article.header.messageId.isEmpty()) m_database->saveBody(article.header.messageId, article.body);
+    if (m_binaryQueueActive) {
+        if (!article.header.messageId.isEmpty()) m_database->saveBody(article.header.messageId, article.body);
+        BinaryPart part = article.body.contains("=ybegin") ? decodeYenc(article.body) : decodeUuencode(article.body);
+        if (!part.valid) {
+            const qint64 failedNumber = (m_binaryQueueIndex > 0 && m_binaryQueueIndex - 1 < m_binaryArticleNumbers.size())
+                ? m_binaryArticleNumbers.at(m_binaryQueueIndex - 1) : 0;
+            if (m_binaryRetryCount < 2 && failedNumber > 0) {
+                ++m_binaryRetryCount;
+                qCWarning(scoutUiLog) << "Retrying corrupt binary part" << failedNumber << m_binaryRetryCount << part.error;
+                setStatus(tr("Retrying corrupt binary part %1 (%2/2)…").arg(failedNumber).arg(m_binaryRetryCount));
+                m_client->getArticle(m_binaryGroup, failedNumber);
+                return;
+            }
+            m_binaryQueueActive = false;
+            QMessageBox::warning(this, tr("Binary Part Failed"), tr("Article %1 could not be decoded after two retries:\n%2").arg(failedNumber).arg(part.error));
+            setStatus(tr("Binary download failed."));
+            return;
+        }
+        m_binaryRetryCount = 0;
+        m_binaryParts.append(part);
+        ++m_binaryQueueIndex;
+        requestNextBinaryPart();
+        return;
+    }
+    Article loaded = article;
+    loaded.header.fields = normalizedArticleFields(loaded.rawHeaders);
+    if (m_pendingArticleRow >= 0 && m_pendingArticleRow < m_currentHeaders.size()) {
+        // ARTICLE responses do not carry the group article number in the
+        // source headers; restore it from the selected overview row so
+        // multipart queues can exclude the part already in memory.
+        loaded.header.number = m_currentHeaders.at(m_pendingArticleRow).number;
+        loaded.header.read = m_currentHeaders.at(m_pendingArticleRow).read;
+        // Keep the complete parsed header set attached to the visible row.
+        // Context-menu killfile actions must be able to use arbitrary fields
+        // from the fetched article, not only the overview columns.
+        m_currentHeaders[m_pendingArticleRow].fields = loaded.header.fields;
+    }
+    m_currentArticle = loaded; renderArticle();
+    if (!loaded.header.messageId.isEmpty()) m_database->saveBody(loaded.header.messageId, loaded.body);
     if (m_pendingArticleRow >= 0) markArticleRead(m_pendingArticleRow);
     setStatus(tr("Article loaded."));
     m_activity->setRange(0, 1); m_activity->setValue(1);
-    m_tasks->insertRow(m_tasks->rowCount()); m_tasks->setItem(m_tasks->rowCount()-1, 0, new QTableWidgetItem(tr("Article body"))); m_tasks->setItem(m_tasks->rowCount()-1, 1, new QTableWidgetItem(tr("Complete"))); m_tasks->setItem(m_tasks->rowCount()-1, 2, new QTableWidgetItem(article.header.subject));
+    m_tasks->insertRow(m_tasks->rowCount()); m_tasks->setItem(m_tasks->rowCount()-1, 0, new QTableWidgetItem(tr("Article body"))); m_tasks->setItem(m_tasks->rowCount()-1, 1, new QTableWidgetItem(tr("Complete"))); m_tasks->setItem(m_tasks->rowCount()-1, 2, new QTableWidgetItem(loaded.header.subject));
 }
 
 void MainWindow::markArticleRead(int row)
 {
     if (row < 0 || row >= m_currentHeaders.size() || m_currentHeaders[row].read) return;
     m_currentHeaders[row].read = true;
-    m_database->saveHeaders(m_currentGroup, m_currentHeaders);
+    m_database->saveHeaders(databaseGroup(m_currentGroup), m_currentHeaders);
     for (int i = 0; i < m_groups->topLevelItemCount(); ++i) {
         auto *groupItem = m_groups->topLevelItem(i);
         if (groupItem->data(0, Qt::UserRole).toString() == m_currentGroup) {
@@ -964,6 +1199,16 @@ void MainWindow::markArticleRead(int row)
 
 void MainWindow::showError(const QString &message)
 {
+    if (m_binaryQueueActive) {
+        qCWarning(scoutUiLog) << "Binary download aborted" << message;
+        m_binaryQueueActive = false;
+        m_binaryArticleNumbers.clear();
+        m_binaryParts.clear();
+        m_binaryQueueIndex = 0;
+        m_binaryRetryCount = 0;
+        setStatus(tr("Binary download failed: %1").arg(message));
+        return;
+    }
     if (m_refreshingSubscriptions && m_headerRefreshIndex < m_headerRefreshQueue.size()) {
         const auto failedGroup = m_headerRefreshQueue.at(m_headerRefreshIndex++);
         qCWarning(scoutUiLog) << "Skipping subscribed group after refresh error" << failedGroup << message;
@@ -995,8 +1240,19 @@ QString MainWindow::serverScopeId() const
     const auto port = settings.value(prefix + QStringLiteral("server/port"), settings.value(QStringLiteral("server/port"), 563)).toInt();
     const auto tls = settings.value(prefix + QStringLiteral("server/tls"), settings.value(QStringLiteral("server/tls"), true)).toBool();
     const auto user = settings.value(prefix + QStringLiteral("server/username"), settings.value(QStringLiteral("server/username"))).toString().trimmed();
-    const auto identity = QStringLiteral("%1|%2|%3|%4").arg(host).arg(port).arg(tls ? QStringLiteral("tls") : QStringLiteral("plain")).arg(user);
+    // Profiles are independent workspaces. Include the profile name so two
+    // profiles pointed at the same NNTP endpoint cannot share read state or
+    // article-number caches accidentally.
+    const auto identity = QStringLiteral("%1|%2|%3|%4|%5").arg(profile).arg(host).arg(port).arg(tls ? QStringLiteral("tls") : QStringLiteral("plain")).arg(user);
     return QString::fromLatin1(QCryptographicHash::hash(identity.toUtf8(), QCryptographicHash::Sha256).toHex().left(20));
+}
+
+QString MainWindow::databaseGroup(const QString &group) const
+{
+    // NNTP article numbers are meaningful only within one endpoint/group.
+    // Keep the visible group name unchanged while isolating cached rows using
+    // the same profile/server scope as subscriptions and high-water marks.
+    return QStringLiteral("%1:%2").arg(serverScopeId(), group);
 }
 
 QString MainWindow::serverSettingKey(const QString &key) const
@@ -1069,7 +1325,7 @@ void MainWindow::renderArticle()
     const QSettings appearanceSettings;
     const QString fontFamily = appearanceSettings.value(QStringLiteral("appearance/themes/%1/fontFamily").arg(themeName), appearanceSettings.value(QStringLiteral("appearance/fontFamily"), QFontDatabase::systemFont(QFontDatabase::GeneralFont).family())).toString();
     const QString quoteFontFamily = appearanceSettings.value(QStringLiteral("appearance/themes/%1/quoteFontFamily").arg(themeName), appearanceSettings.value(QStringLiteral("appearance/quoteFontFamily"), QStringLiteral("Menlo"))).toString();
-    QString html = QStringLiteral("<html><body style=\"color:%1; background:%2; font-family:'%3','Apple Color Emoji','Noto Color Emoji','Segoe UI Emoji',sans-serif; font-size:12px; margin:0; padding:0;\">").arg(textColor, bodyBackground, fontFamily);
+    QString html = QStringLiteral("<html><body style=\"color:%1; background:%2; font-family:'%3','Apple Color Emoji','Segoe UI Emoji',sans-serif; font-size:12px; margin:0; padding:0;\">").arg(textColor, bodyBackground, fontFamily);
     if (!headerLines.isEmpty()) {
         html += QStringLiteral("<div style=\"background:transparent; color:%1; font-weight:600; padding:0;\">").arg(headerColor);
         static const QRegularExpression addressPattern(QStringLiteral("^(.*?)(\\s*<[^>]+>)$"));
@@ -1095,6 +1351,17 @@ void MainWindow::renderArticle()
         }
         html += QStringLiteral("</div><br><br>");
     }
+    const bool encodedBinary = m_currentArticle.body.contains("=ybegin") || m_currentArticle.body.contains("begin ");
+    if (encodedBinary) {
+        BinaryPart part = m_currentArticle.body.contains("=ybegin") ? decodeYenc(m_currentArticle.body) : decodeUuencode(m_currentArticle.body);
+        const QString name = part.filename.toHtmlEscaped();
+        const QString details = part.valid
+            ? tr("Encoded binary attachment: %1 (%2 bytes)").arg(name).arg(part.data.size())
+            : tr("Encoded binary attachment (decode required before saving)");
+        html += QStringLiteral("<div style=\"margin:12px 0; padding:12px; border:1px solid #7891a8;\"><b>%1</b><br>%2<br><br>Use Article → Save Decoded Binary… to save it.</div></body></html>").arg(tr("Binary attachment"), details);
+        m_reader->setHtml(html);
+        return;
+    }
     const MimeDisplay mimeDisplay = parseMimeDisplay(m_currentArticle);
     html += QStringLiteral("<div style=\"white-space:pre-wrap; margin:0; padding:0; line-height:100%;\">");
     const QStringList defaults = dark ? QStringList{QStringLiteral("#8ab4f8"), QStringLiteral("#8acb9b"), QStringLiteral("#d0a6e8"), QStringLiteral("#f0c674")} : QStringList{QStringLiteral("#2868a6"), QStringLiteral("#347a4c"), QStringLiteral("#76529a"), QStringLiteral("#9a5d25")};
@@ -1110,7 +1377,7 @@ void MainWindow::renderArticle()
                 else break;
             }
             const QString displayLine = quoteDepth > 0 ? QStringLiteral("> ").repeated(quoteDepth) + line.mid(position) : line;
-            const QString escaped = displayLine.toHtmlEscaped();
+            const QString escaped = linkifyEscapedText(displayLine.toHtmlEscaped());
             if (quoteDepth > 0) html += QStringLiteral("<span style=\"color:%1; font-family:'%2'; line-height:100%;\">%3</span>").arg(quoteColors.at(qMin(quoteDepth - 1, quoteColors.size() - 1)), quoteFontFamily, escaped);
             else html += escaped;
             if (lineIndex + 1 < bodyLines.size()) html += QStringLiteral("<br>");
@@ -1217,10 +1484,13 @@ void MainWindow::loadScoreRules()
         settings.setArrayIndex(i);
         ScoreRule rule;
         rule.field = static_cast<ScoreRule::Field>(settings.value(QStringLiteral("field"), static_cast<int>(ScoreRule::Subject)).toInt());
-        if (rule.field == ScoreRule::Group) rule.field = ScoreRule::Subject;
         rule.pattern = settings.value(QStringLiteral("pattern")).toString();
+        rule.headerName = settings.value(QStringLiteral("headerName")).toString();
+        rule.groupScope = settings.value(QStringLiteral("groupScope")).toString();
         rule.points = settings.value(QStringLiteral("points"), 0).toInt();
-        rule.regularExpression = settings.value(QStringLiteral("regex"), false).toBool();
+        rule.matchMode = static_cast<ScoreRule::MatchMode>(settings.value(QStringLiteral("matchMode"), settings.value(QStringLiteral("regex"), false).toBool() ? ScoreRule::RegularExpression : ScoreRule::Contains).toInt());
+        rule.action = static_cast<ScoreRule::Action>(settings.value(QStringLiteral("action"), static_cast<int>(ScoreRule::Score)).toInt());
+        rule.regularExpression = rule.matchMode == ScoreRule::RegularExpression;
         if (!rule.pattern.isEmpty()) m_scoreRules.append(rule);
     }
     settings.endArray();
@@ -1230,10 +1500,34 @@ void MainWindow::refreshArticleScores()
 {
     std::function<void(QTreeWidgetItem *)> update = [&](QTreeWidgetItem *item) {
         const int row = item->data(0, Qt::UserRole).toInt();
-        if (row >= 0 && row < m_currentHeaders.size()) item->setText(2, QString::number(scoreArticle(m_currentHeaders.at(row), m_scoreRules)));
+        if (row >= 0 && row < m_currentHeaders.size()) {
+            const auto &header = m_currentHeaders.at(row);
+            item->setText(2, QString::number(evaluateArticleRules(header, m_currentGroup, header.fields, {}, m_scoreRules).score));
+        }
         for (int child = 0; child < item->childCount(); ++child) update(item->child(child));
     };
     for (int i = 0; i < m_articles->topLevelItemCount(); ++i) update(m_articles->topLevelItem(i));
+}
+
+void MainWindow::persistScoreRules()
+{
+    QSettings settings;
+    settings.remove(QStringLiteral("scoring/rules"));
+    settings.beginWriteArray(QStringLiteral("scoring/rules"));
+    for (int i = 0; i < m_scoreRules.size(); ++i) {
+        settings.setArrayIndex(i);
+        const auto &rule = m_scoreRules.at(i);
+        settings.setValue(QStringLiteral("field"), static_cast<int>(rule.field));
+        settings.setValue(QStringLiteral("headerName"), rule.headerName);
+        settings.setValue(QStringLiteral("groupScope"), rule.groupScope);
+        settings.setValue(QStringLiteral("pattern"), rule.pattern);
+        settings.setValue(QStringLiteral("points"), rule.points);
+        settings.setValue(QStringLiteral("matchMode"), static_cast<int>(rule.matchMode));
+        settings.setValue(QStringLiteral("action"), static_cast<int>(rule.action));
+        settings.setValue(QStringLiteral("regex"), rule.matchMode == ScoreRule::RegularExpression);
+    }
+    settings.endArray();
+    settings.sync();
 }
 
 void MainWindow::configureScoring()
@@ -1246,10 +1540,10 @@ void MainWindow::configureScoring()
     description->setWordWrap(true);
     layout->addWidget(description);
     auto *table = new QTableWidget(&dialog);
-    table->setColumnCount(4);
-    table->setHorizontalHeaderLabels({tr("Field"), tr("Pattern"), tr("Points"), tr("Regular expression")});
+    table->setColumnCount(7);
+    table->setHorizontalHeaderLabels({tr("Field"), tr("Header name"), tr("Pattern"), tr("Match"), tr("Scope"), tr("Action"), tr("Points")});
     table->horizontalHeader()->setStretchLastSection(true);
-    table->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
+    table->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
     table->setSelectionBehavior(QAbstractItemView::SelectRows);
     table->setEditTriggers(QAbstractItemView::DoubleClicked | QAbstractItemView::EditKeyPressed | QAbstractItemView::SelectedClicked);
     layout->addWidget(table, 1);
@@ -1259,13 +1553,21 @@ void MainWindow::configureScoring()
         auto *field = new QComboBox(table);
         field->addItem(QObject::tr("Subject"), static_cast<int>(ScoreRule::Subject));
         field->addItem(QObject::tr("Author"), static_cast<int>(ScoreRule::Author));
+        field->addItem(QObject::tr("Group"), static_cast<int>(ScoreRule::Group));
         field->addItem(QObject::tr("Message-ID"), static_cast<int>(ScoreRule::MessageId));
+        field->addItem(QObject::tr("Any header"), static_cast<int>(ScoreRule::AnyHeader));
+        field->addItem(QObject::tr("Specific header"), static_cast<int>(ScoreRule::Header));
+        field->addItem(QObject::tr("Bytes"), static_cast<int>(ScoreRule::Bytes));
+        field->addItem(QObject::tr("Lines"), static_cast<int>(ScoreRule::Lines));
+        field->addItem(QObject::tr("Body text"), static_cast<int>(ScoreRule::Body));
         field->setCurrentIndex(field->findData(static_cast<int>(rule.field)));
         table->setCellWidget(row, 0, field);
-        table->setItem(row, 1, new QTableWidgetItem(rule.pattern));
-        table->setItem(row, 2, new QTableWidgetItem(QString::number(rule.points)));
-        auto *regex = new QCheckBox(table); regex->setChecked(rule.regularExpression);
-        auto *holder = new QWidget(table); auto *holderLayout = new QHBoxLayout(holder); holderLayout->setContentsMargins(0, 0, 0, 0); holderLayout->setAlignment(Qt::AlignCenter); holderLayout->addWidget(regex); table->setCellWidget(row, 3, holder);
+        table->setCellWidget(row, 1, new QLineEdit(rule.headerName, table));
+        table->setItem(row, 2, new QTableWidgetItem(rule.pattern));
+        auto *mode = new QComboBox(table); mode->addItem(QObject::tr("Contains"), static_cast<int>(ScoreRule::Contains)); mode->addItem(QObject::tr("Exact"), static_cast<int>(ScoreRule::Exact)); mode->addItem(QObject::tr("Wildcard"), static_cast<int>(ScoreRule::Wildcard)); mode->addItem(QObject::tr("Regex"), static_cast<int>(ScoreRule::RegularExpression)); mode->setCurrentIndex(mode->findData(static_cast<int>(rule.regularExpression ? ScoreRule::RegularExpression : rule.matchMode))); table->setCellWidget(row, 3, mode);
+        auto *scope = new QComboBox(table); scope->addItem(QObject::tr("Global"), QString()); if (!rule.groupScope.isEmpty()) scope->addItem(rule.groupScope, rule.groupScope); scope->setCurrentIndex(scope->findData(rule.groupScope)); table->setCellWidget(row, 4, scope);
+        auto *action = new QComboBox(table); action->addItem(QObject::tr("Score"), static_cast<int>(ScoreRule::Score)); action->addItem(QObject::tr("Killfile: hide"), static_cast<int>(ScoreRule::Kill)); action->addItem(QObject::tr("Ignore subthread"), static_cast<int>(ScoreRule::IgnoreSubthread)); action->addItem(QObject::tr("Mark read"), static_cast<int>(ScoreRule::MarkRead)); action->addItem(QObject::tr("Watch"), static_cast<int>(ScoreRule::Watch)); action->addItem(QObject::tr("Skip body"), static_cast<int>(ScoreRule::SkipBody)); action->addItem(QObject::tr("Protect"), static_cast<int>(ScoreRule::Protect)); action->setCurrentIndex(action->findData(static_cast<int>(rule.action))); table->setCellWidget(row, 5, action);
+        table->setItem(row, 6, new QTableWidgetItem(QString::number(rule.points)));
     };
     for (const auto &rule : m_scoreRules) addRow(rule);
     auto *actions = new QHBoxLayout;
@@ -1283,33 +1585,27 @@ void MainWindow::configureScoring()
     QVector<ScoreRule> rules;
     for (int row = 0; row < table->rowCount(); ++row) {
         auto *field = qobject_cast<QComboBox *>(table->cellWidget(row, 0));
-        auto *regexHolder = table->cellWidget(row, 3);
-        auto *regex = regexHolder ? regexHolder->findChild<QCheckBox *>() : nullptr;
+        auto *headerName = qobject_cast<QLineEdit *>(table->cellWidget(row, 1));
+        auto *mode = qobject_cast<QComboBox *>(table->cellWidget(row, 3));
+        auto *scope = qobject_cast<QComboBox *>(table->cellWidget(row, 4));
+        auto *action = qobject_cast<QComboBox *>(table->cellWidget(row, 5));
         bool pointsOk = false;
-        const auto pattern = table->item(row, 1) ? table->item(row, 1)->text().trimmed() : QString();
-        const int points = table->item(row, 2) ? table->item(row, 2)->text().toInt(&pointsOk) : 0;
+        const auto pattern = table->item(row, 2) ? table->item(row, 2)->text().trimmed() : QString();
+        const int points = table->item(row, 6) ? table->item(row, 6)->text().toInt(&pointsOk) : 0;
         if (!field || pattern.isEmpty() || !pointsOk) continue;
         ScoreRule rule;
         rule.field = static_cast<ScoreRule::Field>(field->currentData().toInt());
+        rule.headerName = headerName ? headerName->text().trimmed() : QString();
+        rule.groupScope = scope ? scope->currentData().toString() : QString();
         rule.pattern = pattern;
         rule.points = points;
-        rule.regularExpression = regex && regex->isChecked();
+        rule.matchMode = static_cast<ScoreRule::MatchMode>(mode ? mode->currentData().toInt() : static_cast<int>(ScoreRule::Contains));
+        rule.regularExpression = rule.matchMode == ScoreRule::RegularExpression;
+        rule.action = static_cast<ScoreRule::Action>(action ? action->currentData().toInt() : static_cast<int>(ScoreRule::Score));
         rules.append(rule);
     }
     m_scoreRules = rules;
-    QSettings settings;
-    settings.remove(QStringLiteral("scoring/rules"));
-    settings.beginWriteArray(QStringLiteral("scoring/rules"));
-    for (int i = 0; i < m_scoreRules.size(); ++i) {
-        settings.setArrayIndex(i);
-        const auto &rule = m_scoreRules.at(i);
-        settings.setValue(QStringLiteral("field"), static_cast<int>(rule.field));
-        settings.setValue(QStringLiteral("pattern"), rule.pattern);
-        settings.setValue(QStringLiteral("points"), rule.points);
-        settings.setValue(QStringLiteral("regex"), rule.regularExpression);
-    }
-    settings.endArray();
-    settings.sync();
+    persistScoreRules();
     refreshArticleScores();
     setStatus(tr("Saved %1 scoring rules.").arg(m_scoreRules.size()));
 }
@@ -1351,17 +1647,119 @@ void MainWindow::showTasks()
     for (auto *dock : findChildren<QDockWidget*>()) if (dock->objectName() == QStringLiteral("TaskManagerDock")) { dock->show(); dock->raise(); }
 }
 
+void MainWindow::saveDecodedAttachment()
+{
+    if (m_currentArticle.body.isEmpty()) {
+        QMessageBox::information(this, tr("No Article Body"), tr("Fetch the article body first."));
+        return;
+    }
+
+    BinaryPart part;
+    if (m_currentArticle.body.contains("=ybegin")) part = decodeYenc(m_currentArticle.body);
+    else if (m_currentArticle.body.contains("begin ")) part = decodeUuencode(m_currentArticle.body);
+    else {
+        QMessageBox::information(this, tr("No Decoded Binary"), tr("This article does not contain a complete yEnc or uuencoded attachment."));
+        return;
+    }
+    if (!part.valid) {
+        QMessageBox::warning(this, tr("Binary Decode Failed"), part.error);
+        return;
+    }
+
+    if (part.total > 1) {
+        const auto normalize = [](QString subject) {
+            // Binary subjects often contain an outer archive counter and a
+            // final yEnc segment counter, e.g.:
+            // (029/637) "51.part028.rar" ... yEnc (42/131)
+            // Remove only the final segment marker. Removing every counter
+            // incorrectly combines hundreds of unrelated files.
+            subject.remove(QRegularExpression(QStringLiteral("\\s*(?:yenc\\s*)?(?:\\[|\\()\\s*\\d+\\s*(?:/|of)\\s*\\d+\\s*(?:\\]|\\))\\s*$"), QRegularExpression::CaseInsensitiveOption));
+            subject.remove(QRegularExpression(QStringLiteral("\\s+part\\s*\\d+\\s*(?:of|/)\\s*\\d+\\s*$"), QRegularExpression::CaseInsensitiveOption));
+            return subject.simplified();
+        };
+        const QString baseSubject = normalize(m_currentArticle.header.subject);
+        QVector<ArticleHeader> candidates;
+        for (const auto &header : m_currentHeaders) if (normalize(header.subject).compare(baseSubject, Qt::CaseInsensitive) == 0) candidates.append(header);
+        if (candidates.size() < part.total) {
+            QMessageBox::warning(this, tr("Incomplete Binary Set"), tr("This file has %1 parts, but only %2 matching articles are currently loaded. Retrieve more headers before downloading it.").arg(part.total).arg(candidates.size()));
+            return;
+        }
+        std::sort(candidates.begin(), candidates.end(), [](const ArticleHeader &left, const ArticleHeader &right) { return left.number < right.number; });
+        m_binaryQueueActive = true; m_binaryGroup = m_currentGroup; m_binaryArticleNumbers.clear(); m_binaryParts.clear(); m_binaryQueueIndex = 0;
+        for (const auto &header : candidates) if (header.number != m_currentArticle.header.number) m_binaryArticleNumbers.append(header.number);
+        // Keep the already fetched part and avoid downloading it twice.
+        m_binaryParts.append(part);
+        m_binaryQueueIndex = 0;
+        m_binaryRetryCount = 0;
+        setStatus(tr("Downloading binary parts (1 of %1)…").arg(part.total));
+        requestNextBinaryPart();
+        return;
+    }
+
+    QString filename = part.filename;
+    filename.replace(QRegularExpression(QStringLiteral("[\\\\/:*?\\\"<>|]")), QStringLiteral("_"));
+    if (filename.isEmpty() || filename == QStringLiteral(".") || filename == QStringLiteral("..")) filename = QStringLiteral("attachment.bin");
+    const auto downloads = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
+    const auto path = QFileDialog::getSaveFileName(this, tr("Save Decoded Binary"), QDir(downloads).filePath(filename), tr("All files (*)"));
+    if (path.isEmpty()) return;
+
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly) || file.write(part.data) != part.data.size() || !file.commit()) {
+        QMessageBox::warning(this, tr("Save Failed"), tr("Scout could not save the decoded file."));
+        return;
+    }
+    setStatus(tr("Saved %1 (%2 bytes)").arg(QFileInfo(path).fileName()).arg(part.data.size()));
+    qCInfo(scoutUiLog) << "Saved decoded binary" << path << part.data.size();
+}
+
+void MainWindow::requestNextBinaryPart()
+{
+    if (!m_binaryQueueActive) return;
+    if (m_binaryQueueIndex >= m_binaryArticleNumbers.size()) {
+        finishBinaryDownload();
+        return;
+    }
+    const qint64 number = m_binaryArticleNumbers.at(m_binaryQueueIndex);
+    setStatus(tr("Downloading binary part %1 of %2…").arg(m_binaryParts.size() + 1).arg(m_binaryParts.size() + m_binaryArticleNumbers.size()));
+    m_client->getArticle(m_binaryGroup, number);
+}
+
+void MainWindow::finishBinaryDownload()
+{
+    QString error;
+    const QByteArray data = joinBinaryParts(m_binaryParts, &error);
+    const int count = m_binaryParts.size();
+    m_binaryQueueActive = false;
+    if (data.isEmpty()) {
+        QMessageBox::warning(this, tr("Binary Join Failed"), error);
+        setStatus(tr("Binary download failed."));
+        return;
+    }
+    QString filename = m_binaryParts.first().filename;
+    filename.replace(QRegularExpression(QStringLiteral("[\\\\/:*?\"<>|]")), QStringLiteral("_"));
+    if (filename.isEmpty()) filename = QStringLiteral("attachment.bin");
+    const auto path = QFileDialog::getSaveFileName(this, tr("Save Complete Binary"), QDir(QStandardPaths::writableLocation(QStandardPaths::DownloadLocation)).filePath(filename), tr("All files (*)"));
+    if (path.isEmpty()) return;
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.commit()) {
+        QMessageBox::warning(this, tr("Save Failed"), tr("Scout could not save the complete binary."));
+        return;
+    }
+    setStatus(tr("Saved complete binary from %1 parts (%2 bytes)").arg(count).arg(data.size()));
+    qCInfo(scoutUiLog) << "Saved complete binary" << path << "parts" << count << "bytes" << data.size();
+}
+
 void MainWindow::markGroupRead()
 {
     auto *item = m_groups->currentItem(); if (!item) return;
     const auto group = item->data(0, Qt::UserRole).toString();
-    auto headers = group == m_currentGroup ? m_currentHeaders : m_database->headers(group);
+    auto headers = group == m_currentGroup ? m_currentHeaders : m_database->headers(databaseGroup(group));
     if (headers.isEmpty()) { setStatus(tr("No cached headers for %1.").arg(group)); return; }
     for (auto &header : headers) header.read = true;
     // The current article view can intentionally contain only the unread
     // subset. Mark the entire cached group in one database operation so a
     // read count never remains behind for rows that were not visible.
-    if (!m_database->markGroupRead(group)) {
+    if (!m_database->markGroupRead(databaseGroup(group))) {
         setStatus(tr("Could not mark %1 read; see the log for details.").arg(group));
         return;
     }

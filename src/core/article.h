@@ -3,6 +3,7 @@
 #include <QDateTime>
 #include <QString>
 #include <QStringList>
+#include <QMap>
 
 struct ArticleHeader {
     qint64 number = 0;
@@ -14,6 +15,9 @@ struct ArticleHeader {
     qint64 bytes = 0;
     qint64 lines = 0;
     bool read = false;
+    // Normalized header fields captured when a full article is available.
+    // Overview-only rows still expose the standard fields to rule matching.
+    QMap<QString, QString> fields;
 };
 
 struct Article {

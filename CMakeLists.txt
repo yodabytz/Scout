@@ -7,13 +7,42 @@ set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 set(CMAKE_AUTOUIC ON)
 
-if(APPLE)
+if(APPLE AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
     # Keep the shared source tree portable. The architecture is selected by the
     # configure preset so native Silicon builds do not require a universal Qt.
     set(CMAKE_OSX_DEPLOYMENT_TARGET "12.0" CACHE STRING "Minimum supported macOS version")
 endif()
 
 find_package(Qt6 6.4 REQUIRED COMPONENTS Core Widgets Network Sql Test)
+
+# A macOS .app must carry its Qt frameworks.  Linking against the Homebrew Qt
+# installation is fine while developing, but leaving those absolute framework
+# paths in the finished bundle makes it launch only on the build machine.
+if(APPLE)
+    find_program(SCOUT_MACDEPLOYQT
+        macdeployqt
+        HINTS
+            "${Qt6_DIR}/../../../bin"
+            "${Qt6Core_DIR}/../../../bin"
+    )
+    if(NOT SCOUT_MACDEPLOYQT)
+        message(FATAL_ERROR "macdeployqt was not found; a distributable macOS Scout app cannot be produced")
+    endif()
+    get_filename_component(SCOUT_QT_PREFIX "${Qt6_DIR}/../../.." ABSOLUTE)
+    find_file(SCOUT_DBUS_LIBRARY
+        NAMES libdbus-1.3.dylib
+        PATHS /usr/local/opt/dbus/lib /opt/homebrew/opt/dbus/lib
+        NO_DEFAULT_PATH
+    )
+    if(NOT SCOUT_DBUS_LIBRARY)
+        message(FATAL_ERROR "The Qt build requires libdbus-1.3.dylib, but it was not found")
+    endif()
+    configure_file(
+        "${CMAKE_CURRENT_SOURCE_DIR}/cmake/ScoutMacDeploy.cmake.in"
+        "${CMAKE_CURRENT_BINARY_DIR}/ScoutMacDeploy.cmake"
+        @ONLY
+    )
+endif()
 
 add_library(scout_core
     src/core/article.h
@@ -76,3 +105,10 @@ target_link_libraries(scout_binary_tests PRIVATE scout_core Qt6::Test)
 add_test(NAME scout_binary_tests COMMAND scout_binary_tests)
 
 install(TARGETS scout RUNTIME DESTINATION bin BUNDLE DESTINATION .)
+
+if(APPLE)
+    # Run after the bundle has been copied to the requested install prefix.
+    # macdeployqt copies Qt frameworks/plugins and rewrites the Mach-O install
+    # names to @rpath-relative paths. This also works with staging prefixes.
+    install(SCRIPT "${CMAKE_CURRENT_BINARY_DIR}/ScoutMacDeploy.cmake")
+endif()

@@ -7,6 +7,15 @@ Q_LOGGING_CATEGORY(scoutNntpLog, "scout.nntp")
 NntpClient::NntpClient(QObject *parent) : QObject(parent)
 {
     qCInfo(scoutNntpLog) << "NNTP client created";
+    m_connectionTimer.setSingleShot(true);
+    m_connectionTimer.setInterval(20000);
+    connect(&m_connectionTimer, &QTimer::timeout, this, [this] {
+        if (m_socket.state() == QAbstractSocket::ConnectingState || m_socket.state() == QAbstractSocket::HostLookupState) {
+            qCCritical(scoutNntpLog) << "Connection timeout; proxy or server did not complete the NNTP connection";
+            m_socket.abort();
+            emit errorOccurred(QStringLiteral("Connection timed out. Check the NNTP server, Tor/SOCKS5 proxy, and port."));
+        }
+    });
     connect(&m_socket, &QTcpSocket::readyRead, this, &NntpClient::readyRead);
     connect(&m_socket, &QTcpSocket::errorOccurred, this, &NntpClient::socketError);
     connect(&m_socket, &QSslSocket::sslErrors, this, &NntpClient::sslErrors);
@@ -39,10 +48,12 @@ void NntpClient::connectToServer(const QString &host, quint16 port, const QStrin
         m_socket.connectToHostEncrypted(host, port);
     else
         m_socket.connectToHost(host, port);
+    m_connectionTimer.start();
 }
 
 void NntpClient::readyRead()
 {
+    m_connectionTimer.stop();
     m_buffer += m_socket.readAll();
     while (true) {
         const auto end = m_buffer.indexOf("\r\n");
@@ -143,10 +154,6 @@ void NntpClient::readyRead()
         if (line == ".") {
             qCInfo(scoutNntpLog) << "Multiline response complete; lines" << m_responseLines.size();
             finishResponse(m_responseLines); m_responseLines.clear(); finishRequest(); startNextRequest();
-        } else if (line.size() >= 4 && line[3] == ' ' && (line.startsWith("4") || line.startsWith("5"))) {
-            qCWarning(scoutNntpLog) << "NNTP error response" << line;
-            m_responseLines.clear(); finishRequest(); emit errorOccurred(QString::fromUtf8(line));
-            startNextRequest();
         } else {
             // NNTP dot-stuffs a body line beginning with a dot. Restore the
             // original article content before handing it to the codec.
@@ -157,6 +164,7 @@ void NntpClient::readyRead()
 
 void NntpClient::socketError(QAbstractSocket::SocketError)
 {
+    m_connectionTimer.stop();
     qCCritical(scoutNntpLog) << "Socket error" << m_socket.errorString();
     emit errorOccurred(m_socket.errorString());
 }

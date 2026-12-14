@@ -7,6 +7,7 @@
 #include <QSslSocket>
 #include <QVector>
 #include <QQueue>
+#include <QTimer>
 
 class NntpClient final : public QObject {
     Q_OBJECT
@@ -68,4 +69,5 @@ private:
     AuthState m_authState = AuthState::None;
     QQueue<Request> m_requests;
     bool m_requestActive = false;
+    QTimer m_connectionTimer;
 };
