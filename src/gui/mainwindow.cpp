@@ -64,9 +64,16 @@ struct InlineImagePart {
     QByteArray data;
 };
 
+struct MimeBlock {
+    bool image = false;
+    QString mimeType;
+    QByteArray data;
+};
+
 struct MimeDisplay {
     QByteArray text;
     QVector<InlineImagePart> images;
+    QVector<MimeBlock> blocks;
     bool parsed = false;
 };
 
@@ -127,10 +134,15 @@ static MimeDisplay parseMimeDisplay(const Article &article)
     if (!type.startsWith("multipart/")) {
         if (type.startsWith("image/")) {
             QImage image = QImage::fromData(decodedBody);
-            if (!image.isNull() && decodedBody.size() <= 16 * 1024 * 1024) display.images.append(InlineImagePart{mimeBaseType(type), decodedBody});
+            if (!image.isNull() && decodedBody.size() <= 16 * 1024 * 1024) {
+                const auto mimeType = mimeBaseType(type);
+                display.images.append(InlineImagePart{mimeType, decodedBody});
+                display.blocks.append(MimeBlock{true, mimeType, decodedBody});
+            }
             display.parsed = !display.images.isEmpty();
         } else {
             display.text = decodedBody;
+            display.blocks.append(MimeBlock{false, {}, decodedBody});
         }
         return display;
     }
@@ -151,10 +163,15 @@ static MimeDisplay parseMimeDisplay(const Article &article)
         const QByteArray typeHeader = mimeHeader(headers, "Content-Type");
         const QByteArray decoded = decodeMimeTransfer(payload, mimeHeader(headers, "Content-Transfer-Encoding"));
         if (typeHeader.trimmed().toLower().startsWith("image/")) {
-            if (decoded.size() <= 16 * 1024 * 1024 && display.images.size() < 20 && !QImage::fromData(decoded).isNull()) display.images.append(InlineImagePart{mimeBaseType(typeHeader), decoded});
+            if (decoded.size() <= 16 * 1024 * 1024 && display.images.size() < 20 && !QImage::fromData(decoded).isNull()) {
+                const auto mimeType = mimeBaseType(typeHeader);
+                display.images.append(InlineImagePart{mimeType, decoded});
+                display.blocks.append(MimeBlock{true, mimeType, decoded});
+            }
         } else if (typeHeader.trimmed().toLower().startsWith("text/plain")) {
             display.text += decoded;
             if (!display.text.endsWith('\n')) display.text += '\n';
+            display.blocks.append(MimeBlock{false, {}, decoded});
         }
     };
     const QByteArray marker = "--" + boundary;
@@ -1079,27 +1096,33 @@ void MainWindow::renderArticle()
         html += QStringLiteral("</div><br><br>");
     }
     const MimeDisplay mimeDisplay = parseMimeDisplay(m_currentArticle);
-    for (const auto &image : mimeDisplay.images) {
-        html += QStringLiteral("<div style=\"margin:6px 0;\"><img src=\"data:%1;base64,%2\" style=\"max-width:100%; height:auto;\" /></div>")
-            .arg(image.mimeType.toHtmlEscaped(), QString::fromLatin1(image.data.toBase64()));
-    }
     html += QStringLiteral("<div style=\"white-space:pre-wrap; margin:0; padding:0; line-height:100%;\">");
     const QStringList defaults = dark ? QStringList{QStringLiteral("#8ab4f8"), QStringLiteral("#8acb9b"), QStringLiteral("#d0a6e8"), QStringLiteral("#f0c674")} : QStringList{QStringLiteral("#2868a6"), QStringLiteral("#347a4c"), QStringLiteral("#76529a"), QStringLiteral("#9a5d25")};
     QStringList quoteColors; for (int color = 0; color < defaults.size(); ++color) quoteColors << themeColor(QStringLiteral("quote%1").arg(color + 1), QColor(defaults.at(color)));
-    const auto bodyLines = QString::fromUtf8(mimeDisplay.parsed ? mimeDisplay.text : m_currentArticle.body).split(QLatin1Char('\n'));
-    for (int lineIndex = 0; lineIndex < bodyLines.size(); ++lineIndex) {
-        const auto &line = bodyLines.at(lineIndex);
-        int quoteDepth = 0; int position = 0;
-        while (position < line.size()) {
-            if (line.at(position) == QLatin1Char('>')) { ++quoteDepth; ++position; if (position < line.size() && line.at(position) == QLatin1Char(' ')) ++position; }
-            else if (line.at(position).isSpace() && quoteDepth > 0) ++position;
-            else break;
+    auto appendText = [&](const QByteArray &bytes) {
+        const auto bodyLines = QString::fromUtf8(bytes).split(QLatin1Char('\n'));
+        for (int lineIndex = 0; lineIndex < bodyLines.size(); ++lineIndex) {
+            const auto &line = bodyLines.at(lineIndex);
+            int quoteDepth = 0; int position = 0;
+            while (position < line.size()) {
+                if (line.at(position) == QLatin1Char('>')) { ++quoteDepth; ++position; if (position < line.size() && line.at(position) == QLatin1Char(' ')) ++position; }
+                else if (line.at(position).isSpace() && quoteDepth > 0) ++position;
+                else break;
+            }
+            const QString displayLine = quoteDepth > 0 ? QStringLiteral("> ").repeated(quoteDepth) + line.mid(position) : line;
+            const QString escaped = displayLine.toHtmlEscaped();
+            if (quoteDepth > 0) html += QStringLiteral("<span style=\"color:%1; font-family:'%2'; line-height:100%;\">%3</span>").arg(quoteColors.at(qMin(quoteDepth - 1, quoteColors.size() - 1)), quoteFontFamily, escaped);
+            else html += escaped;
+            if (lineIndex + 1 < bodyLines.size()) html += QStringLiteral("<br>");
         }
-        const QString displayLine = quoteDepth > 0 ? QStringLiteral("> ").repeated(quoteDepth) + line.mid(position) : line;
-        const QString escaped = displayLine.toHtmlEscaped();
-        if (quoteDepth > 0) html += QStringLiteral("<span style=\"color:%1; font-family:'%2'; line-height:100%;\">%3</span>").arg(quoteColors.at(qMin(quoteDepth - 1, quoteColors.size() - 1)), quoteFontFamily, escaped);
-        else html += escaped;
-        if (lineIndex + 1 < bodyLines.size()) html += QStringLiteral("<br>");
+    };
+    if (mimeDisplay.parsed && !mimeDisplay.blocks.isEmpty()) {
+        for (const auto &block : mimeDisplay.blocks) {
+            if (block.image) html += QStringLiteral("<div style=\"margin:6px 0;\"><img src=\"data:%1;base64,%2\" style=\"max-width:100%; height:auto;\" /></div>").arg(block.mimeType.toHtmlEscaped(), QString::fromLatin1(block.data.toBase64()));
+            else appendText(block.data);
+        }
+    } else {
+        appendText(m_currentArticle.body);
     }
     html += QStringLiteral("</div></body></html>");
     m_reader->setHtml(html);
