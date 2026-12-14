@@ -823,6 +823,12 @@ void MainWindow::markArticleRead(int row)
         for (int child = 0; child < item->childCount(); ++child) update(item->child(child));
     };
     for (int i = 0; i < m_articles->topLevelItemCount(); ++i) update(m_articles->topLevelItem(i));
+    // A group opens in Unread mode so reopening it does not resurrect the
+    // read backlog. While the user is actively reading, however, the rows
+    // already on screen must remain visible and gray after they are read.
+    // Switch this session's view to All; selecting the group again resets it
+    // to Unread in selectGroup().
+    if (m_viewFilter && m_viewFilter->currentIndex() == 1) m_viewFilter->setCurrentIndex(0);
     applyFilter();
 }
 
