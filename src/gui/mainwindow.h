@@ -73,7 +73,8 @@ private:
     void markArticleRead(int row);
     void setStatus(const QString &message);
     void requestNextSubscribedHeader();
-    void composePost(const QString &initialGroup, const QString &initialSubject, const QString &initialBody);
+    void composePost(const QString &initialGroup, const QString &initialSubject, const QString &initialBody,
+                     const QString &replyToMessageId = {}, const QString &replyToReferences = {});
     QString groupLabel(const QString &group) const;
     QString profileSettingKey(const QString &key) const;
     QString serverSettingKey(const QString &key) const;

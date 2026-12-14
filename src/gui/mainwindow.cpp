@@ -1425,10 +1425,11 @@ void MainWindow::followUpToGroup()
     }
     const auto subject = m_currentArticle.header.subject.startsWith(QStringLiteral("Re:"), Qt::CaseInsensitive) ? m_currentArticle.header.subject : QStringLiteral("Re: ") + m_currentArticle.header.subject;
     const auto quoted = quoteText(QString::fromUtf8(m_currentArticle.body));
-    composePost(m_currentGroup, subject, quoted);
+    composePost(m_currentGroup, subject, quoted, m_currentArticle.header.messageId, m_currentArticle.header.references);
 }
 
-void MainWindow::composePost(const QString &initialGroup, const QString &initialSubject, const QString &initialBody)
+void MainWindow::composePost(const QString &initialGroup, const QString &initialSubject, const QString &initialBody,
+                             const QString &replyToMessageId, const QString &replyToReferences)
 {
     QDialog dialog(this); dialog.setWindowTitle(tr("Compose Usenet Post")); dialog.resize(760, 600);
     auto *group = new QLineEdit(&dialog); group->setText(initialGroup); group->setPlaceholderText(tr("target.group"));
@@ -1454,7 +1455,18 @@ void MainWindow::composePost(const QString &initialGroup, const QString &initial
     for (auto &line : lines) if (line.startsWith(QLatin1Char('.'))) line.prepend(QLatin1Char('.'));
     const auto payload = lines.join(QStringLiteral("\r\n")).toUtf8();
     const auto xface = QSettings().value(prefix + QStringLiteral("profile/xface")).toString().trimmed();
-    QByteArray article; article += "From: " + from.toUtf8() + "\r\n"; article += "Newsgroups: " + destination.toUtf8() + "\r\n"; article += "Subject: " + title.toUtf8() + "\r\n"; article += "Date: " + QDateTime::currentDateTimeUtc().toString(Qt::RFC2822Date).toUtf8() + "\r\n"; article += "Message-ID: <" + QUuid::createUuid().toString(QUuid::WithoutBraces).toUtf8() + "@scout.invalid>\r\n"; if (!xface.isEmpty()) article += "X-Face: " + xface.toUtf8() + "\r\n"; article += "User-Agent: Scout\r\n\r\n"; article += payload; article += "\r\n";
+    QByteArray article; article += "From: " + from.toUtf8() + "\r\n"; article += "Newsgroups: " + destination.toUtf8() + "\r\n"; article += "Subject: " + title.toUtf8() + "\r\n"; article += "Date: " + QDateTime::currentDateTimeUtc().toString(Qt::RFC2822Date).toUtf8() + "\r\n";
+    if (!replyToMessageId.trimmed().isEmpty()) {
+        QStringList references;
+        for (const auto &reference : replyToReferences.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts)) if (reference.startsWith(QLatin1Char('<')) && reference.endsWith(QLatin1Char('>'))) references << reference;
+        if (!references.contains(replyToMessageId.trimmed())) references << replyToMessageId.trimmed();
+        article += "References: " + references.join(QLatin1Char(' ')).toUtf8() + "\r\n";
+        article += "In-Reply-To: " + replyToMessageId.trimmed().toUtf8() + "\r\n";
+        article += "Followup-To: " + destination.toUtf8() + "\r\n";
+    }
+    // Do not invent a client-domain Message-ID. The posting server owns the
+    // final globally unique ID; RootBadger uses it to index and thread posts.
+    if (!xface.isEmpty()) article += "X-Face: " + xface.toUtf8() + "\r\n"; article += "User-Agent: Scout\r\n\r\n"; article += payload; article += "\r\n";
     m_activity->setRange(0, 0); setStatus(tr("Posting to %1…").arg(destination)); m_client->post(article);
 }
 
