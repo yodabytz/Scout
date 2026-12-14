@@ -15,6 +15,9 @@ PrivilegesRequired=lowest
 ArchitecturesInstallIn64BitMode=x64
 DisableProgramGroupPage=yes
 UninstallDisplayIcon={app}\scout.exe
+WizardImageFile=installer\scout-installer-logo.bmp
+WizardSmallImageFile=installer\scout-installer-logo-small.bmp
+WizardImageStretch=no
 
 [Files]
 Source: "C:\Scout\package\Scout\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
