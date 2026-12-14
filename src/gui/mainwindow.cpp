@@ -376,7 +376,11 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_database(new Da
     connect(m_groups, &QTreeWidget::itemChanged, this, [this](QTreeWidgetItem *item, int column) {
         if (!item || column != 0 || item->checkState(0) != Qt::Checked || isSubscribed(item->data(0, Qt::UserRole).toString())) return;
         m_subscriptionClickInProgress = true;
-        QTimer::singleShot(250, this, [this] { m_subscriptionClickInProgress = false; });
+        // The checkbox change and the item's click arrive in the same event
+        // turn.  Do not leave this guard armed for a quarter second: a fast
+        // click on a subscribed group could then be swallowed, making Scout
+        // appear connected while never issuing GROUP/XOVER.
+        QTimer::singleShot(0, this, [this] { m_subscriptionClickInProgress = false; });
         const auto group = item->data(0, Qt::UserRole).toString();
         QSettings().setValue(serverSettingKey(QStringLiteral("subscriptions/%1").arg(group)), true);
         updateGroupSubscriptionUi(item);
@@ -833,6 +837,7 @@ void MainWindow::selectGroup(QTreeWidgetItem *item, int)
     m_userSelectedGroup = true;
     m_recentSampleOnly = false;
     m_currentGroup = item->data(0, Qt::UserRole).toString(); m_activity->setRange(0, 0); setStatus(tr("Retrieving new headers for %1…").arg(m_currentGroup));
+    qCInfo(scoutUiLog) << "Selecting group from UI" << m_currentGroup;
     // Group navigation is unread-first: the count in the group pane is the
     // number of rows the user should see immediately.
     if (m_viewFilter) m_viewFilter->setCurrentIndex(m_database->unreadCount(databaseGroup(m_currentGroup)) > 0 ? 1 : 0);
