@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/article.h"
+#include "core/scoring.h"
 
 #include <QMainWindow>
 
@@ -59,6 +60,7 @@ private slots:
     void handleConnected();
     void applyTheme(bool dark);
     void customizeTheme();
+    void configureScoring();
     void switchProfile(const QString &profile);
     void openLogFolder();
 
@@ -79,6 +81,8 @@ private:
     bool isSubscribed(const QString &group) const;
     void updateGroupSubscriptionUi(QTreeWidgetItem *item);
     void pruneSubscriptionsToDirectory();
+    void loadScoreRules();
+    void refreshArticleScores();
     QTreeWidget *m_groups;
     QTreeWidget *m_articles;
     QTextBrowser *m_reader;
@@ -113,4 +117,5 @@ private:
     qint64 m_lastServerHigh = 0;
     int m_articleSortColumn = 5;
     Qt::SortOrder m_articleSortOrder = Qt::DescendingOrder;
+    QVector<ScoreRule> m_scoreRules;
 };

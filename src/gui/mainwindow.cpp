@@ -49,6 +49,8 @@
 #include <QToolButton>
 #include <QVBoxLayout>
 #include <QPushButton>
+#include <QSpinBox>
+#include <QCheckBox>
 #include <QLoggingCategory>
 #include <QRegularExpression>
 #include <algorithm>
@@ -124,6 +126,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_database(new Da
     const auto dataDir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
     QDir().mkpath(dataDir);
     if (!m_database->open(dataDir + "/scout.sqlite", &error)) QMessageBox::critical(this, tr("Database Error"), error);
+    loadScoreRules();
 
     m_groups = new QTreeWidget; m_groups->setColumnCount(2); m_groups->setHeaderLabels({tr("Newsgroups"), tr("Unread")}); m_groups->setMinimumWidth(250); m_groups->setUniformRowHeights(true); m_groups->header()->setStretchLastSection(false); m_groups->setColumnWidth(0, 205); m_groups->setColumnWidth(1, 55);
     m_groupSearch = new QLineEdit; m_groupSearch->setPlaceholderText(tr("Search all groups…")); m_groupSearch->setClearButtonEnabled(true);
@@ -305,7 +308,7 @@ void MainWindow::createMenus()
     server->addAction(tr("Refresh Subscribed Headers"), this, &MainWindow::refreshSubscribedHeaders);
     server->addAction(tr("Get Newsgroup Directory"), this, &MainWindow::listGroups);
     server->addSeparator(); server->addAction(tr("Quit"), qApp, &QApplication::quit, QKeySequence::Quit);
-    auto *view = menuBar()->addMenu(tr("View")); view->addAction(tr("Zoom Article"), [this] { m_articles->setVisible(!m_articles->isVisible()); }); view->addAction(tr("Task Manager"), this, &MainWindow::showTasks); view->addAction(tr("Customize Theme…"), this, &MainWindow::customizeTheme);
+    auto *view = menuBar()->addMenu(tr("View")); view->addAction(tr("Zoom Article"), [this] { m_articles->setVisible(!m_articles->isVisible()); }); view->addAction(tr("Task Manager"), this, &MainWindow::showTasks); view->addAction(tr("Customize Theme…"), this, &MainWindow::customizeTheme); view->addAction(tr("Scoring Rules…"), this, &MainWindow::configureScoring);
     auto *darkMode = view->addAction(tr("Dark Mode")); darkMode->setCheckable(true); darkMode->setChecked(QSettings().value(QStringLiteral("appearance/darkMode"), false).toBool()); connect(darkMode, &QAction::toggled, this, &MainWindow::applyTheme);
     auto *article = menuBar()->addMenu(tr("Article")); article->addAction(tr("Fetch/Refresh Selected Body"), this, &MainWindow::fetchSelectedArticle); article->addAction(tr("Reply by Email"), this, &MainWindow::replyByEmail); auto *headersAction = article->addAction(tr("Show All Headers")); headersAction->setCheckable(true); connect(headersAction, &QAction::toggled, this, [this](bool checked) { if (m_showAllHeaders != checked) toggleAllHeaders(); }); article->addAction(tr("Mark Read"), [this] { if (auto *item = m_articles->currentItem()) markArticleRead(item->data(0, Qt::UserRole).toInt()); });
     auto *post = menuBar()->addMenu(tr("Post")); post->addAction(tr("New Post…"), this, &MainWindow::newPost); post->addAction(tr("Follow Up to Newsgroup"), this, &MainWindow::followUpToGroup); post->addAction(tr("Reply by Email"), this, &MainWindow::replyByEmail);
@@ -652,7 +655,7 @@ void MainWindow::handleHeaders(const QString &group, const QVector<ArticleHeader
         item->setText(0, a.subject);
         const int replies = descendantCount(index);
         item->setData(0, Qt::UserRole + 1, replies);
-        item->setText(2, QStringLiteral("0")); item->setText(3, a.author); item->setText(4, QString::number(a.lines)); item->setText(5, a.date.toString(QStringLiteral("yy/MM/dd HH:mm")));
+        item->setText(2, QString::number(scoreArticle(a, m_scoreRules))); item->setText(3, a.author); item->setText(4, QString::number(a.lines)); item->setText(5, a.date.toString(QStringLiteral("yy/MM/dd HH:mm")));
         item->setTextAlignment(1, Qt::AlignCenter); item->setTextAlignment(2, Qt::AlignRight | Qt::AlignVCenter); item->setTextAlignment(4, Qt::AlignRight | Qt::AlignVCenter);
         const bool dark = QSettings().value(QStringLiteral("appearance/darkMode"), false).toBool();
         const QColor unreadColor = dark ? QColor(QStringLiteral("#e5f1ff")) : QColor(QStringLiteral("#124f8d"));
@@ -1065,6 +1068,112 @@ void MainWindow::customizeTheme()
     }
     settings.sync(); applyTheme(settings.value(QStringLiteral("appearance/darkMode"), false).toBool()); renderArticle();
     if (!m_currentGroup.isEmpty()) handleHeaders(m_currentGroup, m_currentHeaders);
+}
+
+void MainWindow::loadScoreRules()
+{
+    m_scoreRules.clear();
+    QSettings settings;
+    const int count = settings.beginReadArray(QStringLiteral("scoring/rules"));
+    for (int i = 0; i < count; ++i) {
+        settings.setArrayIndex(i);
+        ScoreRule rule;
+        rule.field = static_cast<ScoreRule::Field>(settings.value(QStringLiteral("field"), static_cast<int>(ScoreRule::Subject)).toInt());
+        if (rule.field == ScoreRule::Group) rule.field = ScoreRule::Subject;
+        rule.pattern = settings.value(QStringLiteral("pattern")).toString();
+        rule.points = settings.value(QStringLiteral("points"), 0).toInt();
+        rule.regularExpression = settings.value(QStringLiteral("regex"), false).toBool();
+        if (!rule.pattern.isEmpty()) m_scoreRules.append(rule);
+    }
+    settings.endArray();
+}
+
+void MainWindow::refreshArticleScores()
+{
+    std::function<void(QTreeWidgetItem *)> update = [&](QTreeWidgetItem *item) {
+        const int row = item->data(0, Qt::UserRole).toInt();
+        if (row >= 0 && row < m_currentHeaders.size()) item->setText(2, QString::number(scoreArticle(m_currentHeaders.at(row), m_scoreRules)));
+        for (int child = 0; child < item->childCount(); ++child) update(item->child(child));
+    };
+    for (int i = 0; i < m_articles->topLevelItemCount(); ++i) update(m_articles->topLevelItem(i));
+}
+
+void MainWindow::configureScoring()
+{
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Scoring Rules"));
+    dialog.resize(720, 360);
+    auto *layout = new QVBoxLayout(&dialog);
+    auto *description = new QLabel(tr("Rules add or subtract points from matching articles. Positive scores can identify wanted discussions; negative scores can de-emphasize noise. Changes apply immediately to the current group."), &dialog);
+    description->setWordWrap(true);
+    layout->addWidget(description);
+    auto *table = new QTableWidget(&dialog);
+    table->setColumnCount(4);
+    table->setHorizontalHeaderLabels({tr("Field"), tr("Pattern"), tr("Points"), tr("Regular expression")});
+    table->horizontalHeader()->setStretchLastSection(true);
+    table->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
+    table->setSelectionBehavior(QAbstractItemView::SelectRows);
+    table->setEditTriggers(QAbstractItemView::DoubleClicked | QAbstractItemView::EditKeyPressed | QAbstractItemView::SelectedClicked);
+    layout->addWidget(table, 1);
+    auto addRow = [table](const ScoreRule &rule) {
+        const int row = table->rowCount();
+        table->insertRow(row);
+        auto *field = new QComboBox(table);
+        field->addItem(QObject::tr("Subject"), static_cast<int>(ScoreRule::Subject));
+        field->addItem(QObject::tr("Author"), static_cast<int>(ScoreRule::Author));
+        field->addItem(QObject::tr("Message-ID"), static_cast<int>(ScoreRule::MessageId));
+        field->setCurrentIndex(field->findData(static_cast<int>(rule.field)));
+        table->setCellWidget(row, 0, field);
+        table->setItem(row, 1, new QTableWidgetItem(rule.pattern));
+        table->setItem(row, 2, new QTableWidgetItem(QString::number(rule.points)));
+        auto *regex = new QCheckBox(table); regex->setChecked(rule.regularExpression);
+        auto *holder = new QWidget(table); auto *holderLayout = new QHBoxLayout(holder); holderLayout->setContentsMargins(0, 0, 0, 0); holderLayout->setAlignment(Qt::AlignCenter); holderLayout->addWidget(regex); table->setCellWidget(row, 3, holder);
+    };
+    for (const auto &rule : m_scoreRules) addRow(rule);
+    auto *actions = new QHBoxLayout;
+    auto *add = new QPushButton(tr("Add Rule"), &dialog);
+    auto *remove = new QPushButton(tr("Remove Selected"), &dialog);
+    actions->addWidget(add); actions->addWidget(remove); actions->addStretch(); layout->addLayout(actions);
+    connect(add, &QPushButton::clicked, &dialog, [addRow] { addRow(ScoreRule{}); });
+    connect(remove, &QPushButton::clicked, &dialog, [table] { const auto rows = table->selectionModel()->selectedRows(); if (!rows.isEmpty()) table->removeRow(rows.first().row()); });
+    auto *box = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    layout->addWidget(box);
+    connect(box, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(box, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    if (dialog.exec() != QDialog::Accepted) return;
+
+    QVector<ScoreRule> rules;
+    for (int row = 0; row < table->rowCount(); ++row) {
+        auto *field = qobject_cast<QComboBox *>(table->cellWidget(row, 0));
+        auto *regexHolder = table->cellWidget(row, 3);
+        auto *regex = regexHolder ? regexHolder->findChild<QCheckBox *>() : nullptr;
+        bool pointsOk = false;
+        const auto pattern = table->item(row, 1) ? table->item(row, 1)->text().trimmed() : QString();
+        const int points = table->item(row, 2) ? table->item(row, 2)->text().toInt(&pointsOk) : 0;
+        if (!field || pattern.isEmpty() || !pointsOk) continue;
+        ScoreRule rule;
+        rule.field = static_cast<ScoreRule::Field>(field->currentData().toInt());
+        rule.pattern = pattern;
+        rule.points = points;
+        rule.regularExpression = regex && regex->isChecked();
+        rules.append(rule);
+    }
+    m_scoreRules = rules;
+    QSettings settings;
+    settings.remove(QStringLiteral("scoring/rules"));
+    settings.beginWriteArray(QStringLiteral("scoring/rules"));
+    for (int i = 0; i < m_scoreRules.size(); ++i) {
+        settings.setArrayIndex(i);
+        const auto &rule = m_scoreRules.at(i);
+        settings.setValue(QStringLiteral("field"), static_cast<int>(rule.field));
+        settings.setValue(QStringLiteral("pattern"), rule.pattern);
+        settings.setValue(QStringLiteral("points"), rule.points);
+        settings.setValue(QStringLiteral("regex"), rule.regularExpression);
+    }
+    settings.endArray();
+    settings.sync();
+    refreshArticleScores();
+    setStatus(tr("Saved %1 scoring rules.").arg(m_scoreRules.size()));
 }
 
 void MainWindow::applyFilter()
