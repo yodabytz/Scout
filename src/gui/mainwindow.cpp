@@ -12,6 +12,7 @@
 #include <QDesktopServices>
 #include <QHeaderView>
 #include <QHBoxLayout>
+#include <QImage>
 #include <QLabel>
 #include <QMenuBar>
 #include <QMessageBox>
@@ -58,6 +59,115 @@
 Q_LOGGING_CATEGORY(scoutUiLog, "scout.ui")
 
 namespace {
+struct InlineImagePart {
+    QString mimeType;
+    QByteArray data;
+};
+
+struct MimeDisplay {
+    QByteArray text;
+    QVector<InlineImagePart> images;
+    bool parsed = false;
+};
+
+static QByteArray decodeQuotedPrintable(const QByteArray &source)
+{
+    QByteArray result;
+    for (int i = 0; i < source.size(); ++i) {
+        if (source.at(i) != '=') { result.append(source.at(i)); continue; }
+        if (i + 2 < source.size() && source.at(i + 1) == '\r' && source.at(i + 2) == '\n') { i += 2; continue; }
+        if (i + 2 < source.size() && source.at(i + 1) == '\n') { i += 1; continue; }
+        if (i + 2 < source.size()) {
+            bool ok = false;
+            const int value = QByteArray(source.constData() + i + 1, 2).toInt(&ok, 16);
+            if (ok) { result.append(static_cast<char>(value)); i += 2; continue; }
+        }
+        result.append('=');
+    }
+    return result;
+}
+
+static QByteArray mimeHeader(const QByteArray &headers, const QByteArray &name)
+{
+    const auto lines = headers.split('\n');
+    QByteArray current;
+    for (const auto &raw : lines) {
+        const auto line = raw.trimmed();
+        if ((line.startsWith(' ') || line.startsWith('\t')) && !current.isEmpty()) { current += ' ' + line; continue; }
+        const int colon = line.indexOf(':');
+        if (colon < 1) continue;
+        current = line;
+        if (line.left(colon).compare(name, Qt::CaseInsensitive) == 0) return line.mid(colon + 1).trimmed();
+    }
+    return {};
+}
+
+static QByteArray decodeMimeTransfer(const QByteArray &payload, const QByteArray &encoding)
+{
+    if (encoding.trimmed().compare("base64", Qt::CaseInsensitive) == 0) return QByteArray::fromBase64(payload);
+    if (encoding.trimmed().compare("quoted-printable", Qt::CaseInsensitive) == 0) return decodeQuotedPrintable(payload);
+    return payload;
+}
+
+static QString mimeBaseType(const QByteArray &value)
+{
+    const QByteArray trimmed = value.trimmed();
+    const int separator = trimmed.indexOf(';');
+    return QString::fromLatin1((separator >= 0 ? trimmed.left(separator) : trimmed)).trimmed();
+}
+
+static MimeDisplay parseMimeDisplay(const Article &article)
+{
+    MimeDisplay display;
+    const QByteArray topHeaders = article.rawHeaders.join(QStringLiteral("\r\n")).toUtf8();
+    const QByteArray contentType = mimeHeader(topHeaders, "Content-Type");
+    const QByteArray transfer = mimeHeader(topHeaders, "Content-Transfer-Encoding");
+    const QByteArray decodedBody = decodeMimeTransfer(article.body, transfer);
+    const auto type = contentType.trimmed().toLower();
+    if (!type.startsWith("multipart/")) {
+        if (type.startsWith("image/")) {
+            QImage image = QImage::fromData(decodedBody);
+            if (!image.isNull() && decodedBody.size() <= 16 * 1024 * 1024) display.images.append(InlineImagePart{mimeBaseType(type), decodedBody});
+            display.parsed = !display.images.isEmpty();
+        } else {
+            display.text = decodedBody;
+        }
+        return display;
+    }
+    const auto boundaryMatch = QRegularExpression(QStringLiteral("boundary\\s*=\\s*(?:\\\"([^\\\"]+)\\\"|([^;\\s]+))"), QRegularExpression::CaseInsensitiveOption).match(QString::fromLatin1(contentType));
+    if (!boundaryMatch.hasMatch()) { display.text = article.body; return display; }
+    const QByteArray boundary = (boundaryMatch.captured(1).isEmpty() ? boundaryMatch.captured(2) : boundaryMatch.captured(1)).toUtf8();
+    const auto parts = article.body.split('\n');
+    QByteArray part;
+    auto consumePart = [&display](const QByteArray &rawPart) {
+        QByteArray item = rawPart;
+        while (item.startsWith("\r") || item.startsWith("\n")) item.remove(0, 1);
+        const int separator = item.indexOf("\r\n\r\n") >= 0 ? item.indexOf("\r\n\r\n") : item.indexOf("\n\n");
+        if (separator < 0) return;
+        const int separatorLength = item.indexOf("\r\n\r\n") == separator ? 4 : 2;
+        const QByteArray headers = item.left(separator);
+        QByteArray payload = item.mid(separator + separatorLength);
+        while (payload.endsWith('\n') || payload.endsWith('\r')) payload.chop(1);
+        const QByteArray typeHeader = mimeHeader(headers, "Content-Type");
+        const QByteArray decoded = decodeMimeTransfer(payload, mimeHeader(headers, "Content-Transfer-Encoding"));
+        if (typeHeader.trimmed().toLower().startsWith("image/")) {
+            if (decoded.size() <= 16 * 1024 * 1024 && display.images.size() < 20 && !QImage::fromData(decoded).isNull()) display.images.append(InlineImagePart{mimeBaseType(typeHeader), decoded});
+        } else if (typeHeader.trimmed().toLower().startsWith("text/plain")) {
+            display.text += decoded;
+            if (!display.text.endsWith('\n')) display.text += '\n';
+        }
+    };
+    const QByteArray marker = "--" + boundary;
+    for (const auto &line : parts) {
+        if (line.trimmed().startsWith(marker)) { if (!part.isEmpty()) consumePart(part); part.clear(); if (line.trimmed().endsWith("--")) break; }
+        else part += line + '\n';
+    }
+    if (!part.isEmpty()) consumePart(part);
+    display.parsed = !display.images.isEmpty() || !display.text.isEmpty();
+    if (!display.parsed) display.text = article.body;
+    return display;
+}
+
 class ArticleTreeWidget final : public QTreeWidget {
 public:
     using QTreeWidget::QTreeWidget;
@@ -968,10 +1078,15 @@ void MainWindow::renderArticle()
         }
         html += QStringLiteral("</div><br><br>");
     }
+    const MimeDisplay mimeDisplay = parseMimeDisplay(m_currentArticle);
+    for (const auto &image : mimeDisplay.images) {
+        html += QStringLiteral("<div style=\"margin:6px 0;\"><img src=\"data:%1;base64,%2\" style=\"max-width:100%; height:auto;\" /></div>")
+            .arg(image.mimeType.toHtmlEscaped(), QString::fromLatin1(image.data.toBase64()));
+    }
     html += QStringLiteral("<div style=\"white-space:pre-wrap; margin:0; padding:0; line-height:100%;\">");
     const QStringList defaults = dark ? QStringList{QStringLiteral("#8ab4f8"), QStringLiteral("#8acb9b"), QStringLiteral("#d0a6e8"), QStringLiteral("#f0c674")} : QStringList{QStringLiteral("#2868a6"), QStringLiteral("#347a4c"), QStringLiteral("#76529a"), QStringLiteral("#9a5d25")};
     QStringList quoteColors; for (int color = 0; color < defaults.size(); ++color) quoteColors << themeColor(QStringLiteral("quote%1").arg(color + 1), QColor(defaults.at(color)));
-    const auto bodyLines = QString::fromUtf8(m_currentArticle.body).split(QLatin1Char('\n'));
+    const auto bodyLines = QString::fromUtf8(mimeDisplay.parsed ? mimeDisplay.text : m_currentArticle.body).split(QLatin1Char('\n'));
     for (int lineIndex = 0; lineIndex < bodyLines.size(); ++lineIndex) {
         const auto &line = bodyLines.at(lineIndex);
         int quoteDepth = 0; int position = 0;
