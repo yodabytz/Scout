@@ -63,7 +63,7 @@ add_library(scout_core
 target_include_directories(scout_core PUBLIC src)
 target_link_libraries(scout_core PUBLIC Qt6::Core Qt6::Network Qt6::Sql)
 
-add_executable(scout MACOSX_BUNDLE
+add_executable(scout WIN32 MACOSX_BUNDLE
     src/app/main.cpp
     src/gui/mainwindow.h
     src/gui/mainwindow.cpp
