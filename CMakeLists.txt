@@ -72,6 +72,9 @@ add_executable(scout MACOSX_BUNDLE
     scout.qrc
     scout.icns
 )
+if(WIN32)
+    target_sources(scout PRIVATE scout.rc scout.ico)
+endif()
 target_link_libraries(scout PRIVATE scout_core Qt6::Widgets)
 set_target_properties(scout PROPERTIES
     MACOSX_BUNDLE_GUI_IDENTIFIER "com.scout.newsreader"
