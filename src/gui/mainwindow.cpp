@@ -1649,6 +1649,31 @@ void MainWindow::applyTheme(bool dark)
     m_articles->viewport()->update();
     m_reader->viewport()->update();
     statusBar()->update();
+    // Repaint the existing article items directly as well. This avoids
+    // relying on a platform style to re-evaluate alternateBase after a live
+    // theme switch, and it also works when there is no current header fetch.
+    const QString activeTheme = QSettings().value(QStringLiteral("appearance/themeName"), QStringLiteral("Default")).toString();
+    const QString activeMode = QSettings().value(QStringLiteral("appearance/darkMode"), false).toBool() ? QStringLiteral("dark") : QStringLiteral("light");
+    const auto readThemeColor = [&](const QString &name, const QColor &fallback) {
+        const QVariant value = QSettings().value(QStringLiteral("appearance/themes/%1/%2/%3").arg(activeTheme, activeMode, name));
+        const QColor color = value.canConvert<QColor>() ? value.value<QColor>() : QColor(value.toString());
+        return color.isValid() ? color : fallback;
+    };
+    const QColor themedBody = readThemeColor(QStringLiteral("bodyBackground"), activeMode == QStringLiteral("dark") ? QColor(QStringLiteral("#252b32")) : QColor(Qt::white));
+    const QColor themedAlternate = readThemeColor(QStringLiteral("alternateBackground"), themedBody.darker(activeMode == QStringLiteral("dark") ? 112 : 106));
+    int stripe = 0;
+    std::function<void(QTreeWidgetItem *)> repaintRows = [&](QTreeWidgetItem *item) {
+        if (!item) return;
+        if (activeTheme == QStringLiteral("Default")) {
+            for (int column = 0; column < m_articles->columnCount(); ++column) item->setBackground(column, QBrush());
+        } else {
+            const QColor rowColor = (stripe++ % 2) == 0 ? themedAlternate : themedBody;
+            for (int column = 0; column < m_articles->columnCount(); ++column) item->setBackground(column, rowColor);
+        }
+        for (int child = 0; child < item->childCount(); ++child) repaintRows(item->child(child));
+    };
+    for (int row = 0; row < m_articles->topLevelItemCount(); ++row) repaintRows(m_articles->topLevelItem(row));
+    m_articles->viewport()->update();
 }
 
 void MainWindow::customizeTheme()
