@@ -450,7 +450,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_database(new Da
     m_status = new QLabel(tr("Configure a server to begin.")); statusBar()->addWidget(m_status, 1);
     m_activity = new QProgressBar; m_activity->setRange(0, 1); m_activity->setValue(0); m_activity->setTextVisible(false); m_activity->setFixedWidth(130); statusBar()->addPermanentWidget(m_activity);
     createMenus();
-    auto *toolbar = addToolBar(tr("Reading")); toolbar->setMovable(true); toolbar->setFloatable(false); toolbar->setIconSize(QSize(20, 20)); toolbar->setToolButtonStyle(Qt::ToolButtonIconOnly); toolbar->setContentsMargins(2, 1, 2, 1);
+    auto *toolbar = addToolBar(tr("Reading")); toolbar->setMovable(true); toolbar->setFloatable(false); toolbar->setIconSize(QSize(18, 18)); toolbar->setToolButtonStyle(Qt::ToolButtonIconOnly); toolbar->setContentsMargins(2, 1, 2, 1); toolbar->setMinimumHeight(32);
     toolbar->setObjectName(QStringLiteral("ReadingToolbar"));
     m_profileSwitcher = new QComboBox(toolbar); m_profileSwitcher->setToolTip(tr("Active server and identity profile")); QStringList profiles = QSettings().value(QStringLiteral("profileNames"), QStringList{QStringLiteral("Default")}).toStringList(); if (profiles.isEmpty()) profiles << QStringLiteral("Default"); m_profileSwitcher->addItems(profiles); m_profileSwitcher->setCurrentText(QSettings().value(QStringLiteral("activeProfile"), QStringLiteral("Default")).toString()); toolbar->addWidget(m_profileSwitcher); connect(m_profileSwitcher, &QComboBox::currentTextChanged, this, &MainWindow::switchProfile); toolbar->addSeparator();
     auto addTool = [toolbar, this](QStyle::StandardPixmap icon, const QString &text, auto slot) {
@@ -465,9 +465,9 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_database(new Da
     addAssetTool(QStringLiteral("reply"), tr("Follow Up to Newsgroup"), &MainWindow::followUpToGroup);
     addAssetTool(QStringLiteral("post"), tr("Reply by Email"), &MainWindow::replyByEmail);
     addAssetTool(QStringLiteral("tasks"), tr("Tasks"), &MainWindow::showTasks);
-    toolbar->addSeparator();
-    m_viewFilter = new QComboBox(toolbar); m_viewFilter->setToolTip(tr("Limit the article list")); m_viewFilter->addItems({tr("All articles"), tr("Unread"), tr("Cached"), tr("Attachments")}); toolbar->addWidget(m_viewFilter);
-    m_filter = new QLineEdit(toolbar); m_filter->setPlaceholderText(tr("Filter subject or author…")); m_filter->setClearButtonEnabled(true); m_filter->setMaximumWidth(280); toolbar->addWidget(m_filter);
+    auto *filterToolbar = addToolBar(tr("Article Filters")); filterToolbar->setMovable(true); filterToolbar->setFloatable(false); filterToolbar->setContentsMargins(2, 1, 2, 1); filterToolbar->setMinimumHeight(30);
+    m_viewFilter = new QComboBox(filterToolbar); m_viewFilter->setToolTip(tr("Limit the article list")); m_viewFilter->addItems({tr("All articles"), tr("Unread"), tr("Cached"), tr("Attachments")}); m_viewFilter->setMinimumWidth(120); filterToolbar->addWidget(m_viewFilter);
+    m_filter = new QLineEdit(filterToolbar); m_filter->setPlaceholderText(tr("Filter subject or author…")); m_filter->setClearButtonEnabled(true); m_filter->setMinimumWidth(220); m_filter->setMaximumWidth(360); filterToolbar->addWidget(m_filter);
     connect(m_filter, &QLineEdit::textChanged, this, &MainWindow::applyFilter); connect(m_viewFilter, &QComboBox::currentTextChanged, this, &MainWindow::applyFilter);
     connect(m_headerToggle, &QToolButton::clicked, this, &MainWindow::toggleAllHeaders);
     connect(m_groups, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem *item, int column) {
