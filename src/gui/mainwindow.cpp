@@ -1309,10 +1309,16 @@ void MainWindow::selectArticle(QTreeWidgetItem *item, int column)
     m_pendingArticleRow = row;
     const auto &header = m_currentHeaders.at(row);
     const auto cached = m_database->body(header.messageId);
+    const auto cachedRawHeaders = m_database->rawHeaders(databaseGroup(m_currentGroup), header.number);
+    if (!cached.isEmpty() && cachedRawHeaders.isEmpty()) {
+        setStatus(tr("Refreshing full headers for article %1…").arg(header.number));
+        m_client->getArticle(m_currentGroup, header.number);
+        return;
+    }
     if (!cached.isEmpty()) {
         m_currentArticle = {};
         m_currentArticle.header = header;
-        m_currentArticle.rawHeaders = m_database->rawHeaders(databaseGroup(m_currentGroup), header.number);
+        m_currentArticle.rawHeaders = cachedRawHeaders;
         m_currentArticle.header.fields = normalizedArticleFields(m_currentArticle.rawHeaders);
         m_currentArticle.body = cached;
         renderArticle();
