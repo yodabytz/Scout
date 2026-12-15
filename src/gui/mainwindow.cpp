@@ -573,7 +573,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_database(new Da
         if (ok) m_client->getHeaders(group, 0, count);
         else setStatus(tr("Header retrieval cancelled for %1.").arg(group));
     });
-    connect(m_client, &NntpClient::postSucceeded, this, [this] { setStatus(tr("Post accepted by the server.")); m_activity->setRange(0, 1); m_activity->setValue(1); });
+    connect(m_client, &NntpClient::postSucceeded, this, [this] { setStatus(tr("Sent — accepted by the server.")); m_activity->setRange(0, 1); m_activity->setValue(1); });
     connect(m_client, &NntpClient::connected, this, &MainWindow::handleConnected);
     connect(m_client, &NntpClient::errorOccurred, this, &MainWindow::showError);
     m_tasks = new QTableWidget; m_tasks->setColumnCount(3); m_tasks->setHorizontalHeaderLabels({tr("Task"), tr("State"), tr("Details")}); m_tasks->horizontalHeader()->setStretchLastSection(true); m_tasks->setEditTriggers(QAbstractItemView::NoEditTriggers);
