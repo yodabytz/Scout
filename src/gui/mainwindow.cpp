@@ -300,7 +300,25 @@ public:
 
     void paint(QPainter *painter, const QStyleOptionViewItem &option, const QModelIndex &index) const override
     {
-        if (!index.isValid() || index.column() != 0) return;
+        if (!index.isValid()) return;
+        const QSettings stripeSettings;
+        const QString stripeThemeName = stripeSettings.value(QStringLiteral("appearance/themeName"), QStringLiteral("Default")).toString();
+        if (stripeThemeName != QStringLiteral("Default") && !(option.state & QStyle::State_Selected)) {
+            const bool dark = stripeSettings.value(QStringLiteral("appearance/darkMode"), false).toBool();
+            const QString stripeMode = dark ? QStringLiteral("dark") : QStringLiteral("light");
+            auto color = [&](const QString &name, const QColor &fallback) {
+                const QVariant value = stripeSettings.value(QStringLiteral("appearance/themes/%1/%2/%3").arg(stripeThemeName, stripeMode, name));
+                const QColor parsed = value.canConvert<QColor>() ? value.value<QColor>() : QColor(value.toString());
+                return parsed.isValid() ? parsed : fallback;
+            };
+            const QColor body = color(QStringLiteral("bodyBackground"), dark ? QColor(QStringLiteral("#252b32")) : QColor(Qt::white));
+            const QColor alternate = color(QStringLiteral("alternateBackground"), body.darker(dark ? 112 : 106));
+            painter->fillRect(option.rect, (index.data(Qt::UserRole + 11).toInt() % 2) == 0 ? alternate : body);
+        }
+        if (index.column() != 0) {
+            QStyledItemDelegate::paint(painter, option, index);
+            return;
+        }
         const int depth = index.data(Qt::UserRole + 2).toInt();
         const int indentation = m_tree->indentation();
         QStyleOptionViewItem contentOption(option);
@@ -370,7 +388,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_database(new Da
     if (m_articleSortColumn < 0 || m_articleSortColumn >= m_articles->columnCount()) m_articleSortColumn = 5;
     if (m_articleSortOrder != Qt::AscendingOrder && m_articleSortOrder != Qt::DescendingOrder) m_articleSortOrder = Qt::DescendingOrder;
     m_articles->header()->setSortIndicator(m_articleSortColumn, m_articleSortOrder); m_articles->header()->setSortIndicatorShown(true);
-    m_articles->setItemDelegateForColumn(0, new ThreadTreeDelegate(m_articles));
+    m_articles->setItemDelegate(new ThreadTreeDelegate(m_articles));
     m_reader = new QTextBrowser; m_reader->setOpenExternalLinks(false); m_reader->setOpenLinks(false); m_reader->setLineWrapMode(QTextEdit::WidgetWidth); m_reader->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff); m_reader->setFontFamily(QStringLiteral("Menlo")); m_reader->setFrameShape(QFrame::NoFrame);
     connect(m_reader, &QTextBrowser::anchorClicked, this, [](const QUrl &url) {
         qCInfo(scoutUiLog) << "Opening article link" << url;
@@ -1096,6 +1114,7 @@ void MainWindow::handleHeaders(const QString &group, const QVector<ArticleHeader
         item->setData(0, Qt::UserRole, index); item->setData(0, Qt::UserRole + 2, node.depth);
         item->setData(0, Qt::UserRole + 5, false);
         item->setData(0, Qt::UserRole + 6, node.parent);
+        item->setData(0, Qt::UserRole + 11, renderedRows);
         QString flagText; for (const bool flag : ancestorFlags) flagText += flag ? QLatin1Char('1') : QLatin1Char('0');
         item->setData(0, Qt::UserRole + 3, flagText);
         bool lastChild = false;
