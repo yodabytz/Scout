@@ -39,6 +39,7 @@
 #include <QPainter>
 #include <QSettings>
 #include <QSignalBlocker>
+#include <QSignalBlocker>
 #include <QShortcut>
 #include <QTimer>
 #include <QSplitter>
@@ -1628,13 +1629,15 @@ void MainWindow::applyTheme(bool dark)
     // not be passed through handleHeaders(), because that routine correctly
     // treats an empty server response as a retrieval decision and may start
     // an NNTP request. Repaint the existing UI only.
-    if (!m_currentGroup.isEmpty() && !m_currentHeaders.isEmpty()) handleHeaders(m_currentGroup, m_currentHeaders);
-    else renderArticle();
+    if (!m_currentGroup.isEmpty() && !m_currentHeaders.isEmpty()) {
+        const QSignalBlocker articleSignals(m_articles);
+        const QSignalBlocker groupSignals(m_groups);
+        handleHeaders(m_currentGroup, m_currentHeaders);
+    } else renderArticle();
     m_groups->viewport()->update();
     m_articles->viewport()->update();
     m_reader->viewport()->update();
     statusBar()->update();
-    qApp->processEvents(QEventLoop::ExcludeUserInputEvents);
 }
 
 void MainWindow::customizeTheme()
