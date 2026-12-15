@@ -10,6 +10,7 @@ class QComboBox;
 class QListWidget;
 class QStackedWidget;
 class QPushButton;
+class QTableWidget;
 
 class SettingsDialog final : public QDialog {
     Q_OBJECT
@@ -60,4 +61,5 @@ private:
     QLineEdit *m_xface;
     QCheckBox *m_connectOnStartup;
     QLineEdit *m_profileName;
+    QTableWidget *m_customHeaders;
 };

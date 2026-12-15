@@ -17,6 +17,8 @@
 #include <QStackedWidget>
 #include <QVBoxLayout>
 #include <QComboBox>
+#include <QHeaderView>
+#include <QTableWidget>
 
 SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent)
 {
@@ -44,10 +46,39 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent)
     auto *serverEditor = new QWidget(serverPage); auto *serverEditorLayout = new QVBoxLayout(serverEditor); serverEditorLayout->setContentsMargins(0, 0, 0, 0); serverEditorLayout->addWidget(new QLabel(tr("Connection details"), serverEditor)); serverEditorLayout->addLayout(serverForm); serverEditorLayout->addWidget(proxy); serverEditorLayout->addStretch();
     serverPageLayout->addWidget(savedPanel); serverPageLayout->addWidget(serverEditor, 1);
 
-    auto *profilePage = new QWidget(this); auto *profileForm = new QFormLayout(profilePage);
+    auto *profilePage = new QWidget(this); auto *profilePageLayout = new QVBoxLayout(profilePage); auto *profileForm = new QFormLayout;
     profileForm->addRow(tr("Profile name:"), m_profileName);
     profileForm->addRow(tr("From address:"), m_from); profileForm->addRow(tr("Real name:"), m_realName); profileForm->addRow(tr("Organization:"), m_organization); profileForm->addRow(tr("Signature:"), m_signature); profileForm->addRow(tr("X-Face:"), m_xface);
-    profileForm->addRow(new QLabel(tr("These identity values are used when posting or replying from the selected server profile."), profilePage));
+    profilePageLayout->addLayout(profileForm);
+    profilePageLayout->addWidget(new QLabel(tr("These identity values are used when posting or replying from the selected server profile."), profilePage));
+    auto *customHeadersBox = new QGroupBox(tr("Custom outgoing headers"), profilePage);
+    customHeadersBox->setToolTip(tr("These headers belong only to the selected posting profile and are added to new posts."));
+    auto *customHeadersLayout = new QVBoxLayout(customHeadersBox);
+    m_customHeaders = new QTableWidget(customHeadersBox);
+    m_customHeaders->setColumnCount(2);
+    m_customHeaders->setHorizontalHeaderLabels({tr("Header name"), tr("Value")});
+    m_customHeaders->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+    m_customHeaders->horizontalHeader()->setStretchLastSection(true);
+    m_customHeaders->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_customHeaders->setSelectionMode(QAbstractItemView::SingleSelection);
+    m_customHeaders->setMinimumHeight(120);
+    auto *customHeaderButtons = new QHBoxLayout;
+    auto *addCustomHeader = new QPushButton(tr("Add header"), customHeadersBox);
+    auto *removeCustomHeader = new QPushButton(tr("Remove selected"), customHeadersBox);
+    customHeaderButtons->addWidget(addCustomHeader); customHeaderButtons->addWidget(removeCustomHeader); customHeaderButtons->addStretch(1);
+    customHeadersLayout->addWidget(m_customHeaders); customHeadersLayout->addLayout(customHeaderButtons);
+    profilePageLayout->addWidget(customHeadersBox, 1);
+    connect(addCustomHeader, &QPushButton::clicked, this, [this] {
+        const int row = m_customHeaders->rowCount();
+        m_customHeaders->insertRow(row);
+        m_customHeaders->setItem(row, 0, new QTableWidgetItem(QStringLiteral("X-")));
+        m_customHeaders->setItem(row, 1, new QTableWidgetItem);
+        m_customHeaders->setCurrentCell(row, 0);
+        m_customHeaders->editItem(m_customHeaders->item(row, 0));
+    });
+    connect(removeCustomHeader, &QPushButton::clicked, this, [this] {
+        if (m_customHeaders->currentRow() >= 0) m_customHeaders->removeRow(m_customHeaders->currentRow());
+    });
     auto *readingPage = new QWidget(this); auto *readingLayout = new QVBoxLayout(readingPage); readingLayout->addWidget(new QLabel(tr("Reading"), readingPage)); readingLayout->addWidget(new QLabel(tr("Header retrieval, threading and article appearance can be adjusted from the main View menu and toolbar."), readingPage)); readingLayout->addWidget(m_connectOnStartup); readingLayout->addStretch();
     auto *lookPage = new QWidget(this); auto *lookLayout = new QVBoxLayout(lookPage); lookLayout->addWidget(new QLabel(tr("Look & Feel"), lookPage)); lookLayout->addWidget(new QLabel(tr("Use View → Customize Theme to change fonts, quote colors, header colors and light/dark appearance."), lookPage)); lookLayout->addStretch();
     auto *postingPage = new QWidget(this); auto *postingLayout = new QVBoxLayout(postingPage); postingLayout->addWidget(new QLabel(tr("Posting"), postingPage)); postingLayout->addWidget(new QLabel(tr("Posting identities and server selection are managed on the Profiles and Servers pages."), postingPage)); postingLayout->addStretch();
@@ -116,6 +147,16 @@ void SettingsDialog::loadProfile(const QString &name)
     QSettings settings; const QString prefix = QStringLiteral("profiles/%1/").arg(name);
     auto value = [&](const QString &key, const QVariant &fallback = {}) { return settings.contains(prefix + key) ? settings.value(prefix + key) : settings.value(key, fallback); };
     m_profileName->setText(name); m_host->setText(value(QStringLiteral("server/host")).toString()); m_port->setValue(value(QStringLiteral("server/port"), 563).toInt()); m_tls->setChecked(value(QStringLiteral("server/tls"), true).toBool()); m_user->setText(value(QStringLiteral("server/username")).toString()); m_password->setText(value(QStringLiteral("server/password")).toString()); m_proxyHost->setText(value(QStringLiteral("proxy/host")).toString()); m_proxyPort->setValue(value(QStringLiteral("proxy/port"), 1080).toInt()); m_from->setText(value(QStringLiteral("profile/from")).toString()); m_realName->setText(value(QStringLiteral("profile/realName")).toString()); m_organization->setText(value(QStringLiteral("profile/organization")).toString()); m_signature->setText(value(QStringLiteral("profile/signature")).toString()); m_xface->setText(value(QStringLiteral("profile/xface")).toString()); m_connectOnStartup->setChecked(value(QStringLiteral("server/connectOnStartup"), false).toBool()); m_proxyType->setCurrentIndex(m_proxyType->findData(value(QStringLiteral("proxy/type"), QStringLiteral("none")).toString()));
+    m_customHeaders->setRowCount(0);
+    const int count = settings.beginReadArray(prefix + QStringLiteral("profile/customHeaders"));
+    for (int i = 0; i < count; ++i) {
+        settings.setArrayIndex(i);
+        const int row = m_customHeaders->rowCount();
+        m_customHeaders->insertRow(row);
+        m_customHeaders->setItem(row, 0, new QTableWidgetItem(settings.value(QStringLiteral("name")).toString()));
+        m_customHeaders->setItem(row, 1, new QTableWidgetItem(settings.value(QStringLiteral("value")).toString()));
+    }
+    settings.endArray();
 }
 
 void SettingsDialog::saveProfile(const QString &name)
@@ -126,6 +167,16 @@ void SettingsDialog::saveProfile(const QString &name)
     // settings. Do not silently erase an existing credential in that case.
     if (!password().isEmpty() || !settings.contains(prefix + QStringLiteral("server/password"))) settings.setValue(prefix + QStringLiteral("server/password"), password());
     settings.setValue(prefix + QStringLiteral("proxy/type"), proxyType()); settings.setValue(prefix + QStringLiteral("proxy/host"), proxyHost()); settings.setValue(prefix + QStringLiteral("proxy/port"), proxyPort()); settings.setValue(prefix + QStringLiteral("profile/from"), fromAddress()); settings.setValue(prefix + QStringLiteral("profile/realName"), realName()); settings.setValue(prefix + QStringLiteral("profile/organization"), organization()); settings.setValue(prefix + QStringLiteral("profile/signature"), signature()); settings.setValue(prefix + QStringLiteral("profile/xface"), xface()); settings.setValue(prefix + QStringLiteral("server/connectOnStartup"), connectOnStartup());
+    settings.beginWriteArray(prefix + QStringLiteral("profile/customHeaders"));
+    int saved = 0;
+    for (int row = 0; row < m_customHeaders->rowCount(); ++row) {
+        const auto name = m_customHeaders->item(row, 0) ? m_customHeaders->item(row, 0)->text().trimmed() : QString();
+        if (name.isEmpty()) continue;
+        settings.setArrayIndex(saved++);
+        settings.setValue(QStringLiteral("name"), name);
+        settings.setValue(QStringLiteral("value"), m_customHeaders->item(row, 1) ? m_customHeaders->item(row, 1)->text() : QString());
+    }
+    settings.endArray();
 }
 
 void SettingsDialog::refreshProfileList()
