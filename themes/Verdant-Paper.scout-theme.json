@@ -19,10 +19,10 @@
       "quote3": "#587a78",
       "quote4": "#7a6b45",
       "border": "#c7d8ca",
-      "chromeBackground": "#214532",
-      "chromeText": "#eef7ef",
-      "chromeAccent": "#3b7252",
-      "chromeBorder": "#396249"
+      "chromeBackground": "#fffefa",
+      "chromeText": "#26352e",
+      "chromeAccent": "#315b46",
+      "chromeBorder": "#c7d8ca"
     },
     "dark": {
       "bodyText": "#d9e7dc",
@@ -37,10 +37,10 @@
       "quote3": "#91c5c1",
       "quote4": "#d0b878",
       "border": "#486453",
-      "chromeBackground": "#172b20",
-      "chromeText": "#e2f0e4",
-      "chromeAccent": "#3f7654",
-      "chromeBorder": "#365c44"
+      "chromeBackground": "#202b24",
+      "chromeText": "#d9e7dc",
+      "chromeAccent": "#a8d3b4",
+      "chromeBorder": "#486453"
     }
   }
 }
