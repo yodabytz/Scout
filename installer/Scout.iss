@@ -15,8 +15,8 @@ PrivilegesRequired=lowest
 ArchitecturesInstallIn64BitMode=x64
 DisableProgramGroupPage=yes
 UninstallDisplayIcon={app}\scout.exe
-WizardImageFile=installer\scout-installer-logo.bmp
-WizardSmallImageFile=installer\scout-installer-logo-small.bmp
+WizardImageFile=scout-installer-logo.bmp
+WizardSmallImageFile=scout-installer-logo-small.bmp
 WizardImageStretch=no
 
 [Files]
