@@ -315,8 +315,14 @@ public:
         const int top = contentOption.rect.top();
         const int middle = contentOption.rect.center().y();
         const int bottom = contentOption.rect.bottom();
-        const bool dark = QSettings().value(QStringLiteral("appearance/darkMode"), false).toBool();
-        QPen pen(dark ? QColor(QStringLiteral("#7891a8")) : QColor(QStringLiteral("#657789")));
+        QSettings settings;
+        const bool dark = settings.value(QStringLiteral("appearance/darkMode"), false).toBool();
+        const QString themeName = settings.value(QStringLiteral("appearance/themeName"), QStringLiteral("Default")).toString();
+        const QString mode = dark ? QStringLiteral("dark") : QStringLiteral("light");
+        const QVariant borderValue = settings.value(QStringLiteral("appearance/themes/%1/%2/border").arg(themeName, mode));
+        QColor border = borderValue.canConvert<QColor>() ? borderValue.value<QColor>() : QColor(borderValue.toString());
+        if (themeName == QStringLiteral("Default") || !border.isValid()) border = dark ? QColor(QStringLiteral("#7891a8")) : QColor(QStringLiteral("#657789"));
+        QPen pen(border);
         pen.setWidth(1);
         painter->save();
         painter->setPen(pen);
