@@ -7,32 +7,32 @@
   "quoteFontSize": 12,
   "modes": {
     "dark": {
-      "bodyText": "#f5e9df",
-      "bodyBackground": "#211a17",
-      "alternateBackground": "#2a211c",
+      "bodyText": "#f7eadf",
+      "bodyBackground": "#181416",
+      "alternateBackground": "#241b1b",
       "headerText": "#ff9f43",
-      "headerLabel": "#c98b63",
-      "headerValue": "#f2c4a5",
+      "headerLabel": "#c9825e",
+      "headerValue": "#f0c7ad",
       "headerEmail": "#ffb86b",
-      "quote1": "#ffb454",
-      "quote2": "#e88a5b",
-      "quote3": "#d66b5d",
-      "quote4": "#b96e4b",
-      "border": "#70402f"
+      "quote1": "#ffc15c",
+      "quote2": "#f08a5b",
+      "quote3": "#e06c75",
+      "quote4": "#c47a55",
+      "border": "#59322d"
     },
     "light": {
-      "bodyText": "#3a241b",
-      "bodyBackground": "#fff7f0",
-      "alternateBackground": "#fff0e5",
-      "headerText": "#b64b19",
-      "headerLabel": "#87543a",
-      "headerValue": "#5b3525",
-      "headerEmail": "#a85820",
-      "quote1": "#b85c00",
-      "quote2": "#b34b2d",
-      "quote3": "#9b3f4a",
-      "quote4": "#82452e",
-      "border": "#d7a88d"
+      "bodyText": "#43291f",
+      "bodyBackground": "#fff8f2",
+      "alternateBackground": "#f8e9de",
+      "headerText": "#b84d16",
+      "headerLabel": "#8e553d",
+      "headerValue": "#623b2b",
+      "headerEmail": "#a8521d",
+      "quote1": "#a95800",
+      "quote2": "#b64d2e",
+      "quote3": "#9e3e4c",
+      "quote4": "#87452f",
+      "border": "#d09a7d"
     }
   }
 }
