@@ -1415,7 +1415,7 @@ void MainWindow::markArticleRead(int row)
 {
     if (row < 0 || row >= m_currentHeaders.size() || m_currentHeaders[row].read) return;
     m_currentHeaders[row].read = true;
-    m_database->saveHeaders(databaseGroup(m_currentGroup), m_currentHeaders);
+    m_database->markArticleRead(databaseGroup(m_currentGroup), m_currentHeaders[row].number, true);
     for (int i = 0; i < m_groups->topLevelItemCount(); ++i) {
         auto *groupItem = m_groups->topLevelItem(i);
         if (groupItem->data(0, Qt::UserRole).toString() == m_currentGroup) {

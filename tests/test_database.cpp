@@ -17,6 +17,9 @@ private slots:
         QVERIFY(database.saveGroup("test.group"));
         QVERIFY(database.saveHeaders("test.group", {header}));
         QCOMPARE(database.headers("test.group").size(), 1);
+        QCOMPARE(database.unreadCount("test.group"), 1);
+        QVERIFY(database.markArticleRead("test.group", header.number));
+        QCOMPARE(database.unreadCount("test.group"), 0);
         QVERIFY(database.saveBody(header.messageId, "body"));
         QCOMPARE(database.body(header.messageId), QByteArray("body"));
     }

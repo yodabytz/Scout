@@ -106,6 +106,18 @@ bool Database::markGroupRead(const QString &group)
     return ok;
 }
 
+bool Database::markArticleRead(const QString &group, qint64 number, bool read)
+{
+    QSqlQuery query(m_db);
+    query.prepare(QStringLiteral("UPDATE articles SET read=? WHERE group_name=? AND number=?"));
+    query.addBindValue(read ? 1 : 0);
+    query.addBindValue(group);
+    query.addBindValue(number);
+    const bool ok = query.exec();
+    if (!ok) qCWarning(scoutDatabaseLog) << "Marking article read state failed" << group << number << query.lastError().text();
+    return ok;
+}
+
 bool Database::saveBody(const QString &messageId, const QByteArray &body)
 {
     QSqlQuery query(m_db);
