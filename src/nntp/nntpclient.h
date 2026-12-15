@@ -36,6 +36,7 @@ signals:
 private slots:
     void readyRead();
     void socketError(QAbstractSocket::SocketError error);
+    void socketDisconnected();
     void sslErrors(const QList<QSslError> &errors);
 
 private:
@@ -52,6 +53,8 @@ private:
     void startNextRequest();
     void finishRequest();
     void finishResponse(const QList<QByteArray> &lines);
+    void beginConnection();
+    void recoverConnection(const QString &reason);
     QSslSocket m_socket;
     QByteArray m_buffer;
     QString m_group;
@@ -71,6 +74,15 @@ private:
     enum class AuthState { None, WaitingForUser, WaitingForPassword };
     AuthState m_authState = AuthState::None;
     QQueue<Request> m_requests;
+    Request m_activeRequest;
     bool m_requestActive = false;
     QTimer m_connectionTimer;
+    QTimer m_requestTimer;
+    QString m_host;
+    quint16 m_port = 0;
+    QNetworkProxy::ProxyType m_proxyType = QNetworkProxy::NoProxy;
+    QString m_proxyHost;
+    quint16 m_proxyPort = 0;
+    bool m_hasConnectionConfig = false;
+    bool m_recoveryInProgress = false;
 };

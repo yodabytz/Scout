@@ -16,8 +16,22 @@ NntpClient::NntpClient(QObject *parent) : QObject(parent)
             emit errorOccurred(QStringLiteral("Connection timed out. Check the NNTP server, Tor/SOCKS5 proxy, and port."));
         }
     });
+    m_requestTimer.setSingleShot(true);
+    m_requestTimer.setInterval(30000);
+    connect(&m_requestTimer, &QTimer::timeout, this, [this] {
+        if (!m_requestActive) return;
+        qCWarning(scoutNntpLog) << "NNTP request timed out; recovering connection";
+        if (m_activeRequest.operation == Operation::Post) {
+            finishRequest();
+            m_socket.abort();
+            emit errorOccurred(QStringLiteral("NNTP timed out while posting; delivery is uncertain and Scout did not retry the post."));
+        } else {
+            recoverConnection(QStringLiteral("NNTP request timed out; reconnecting"));
+        }
+    });
     connect(&m_socket, &QTcpSocket::readyRead, this, &NntpClient::readyRead);
     connect(&m_socket, &QTcpSocket::errorOccurred, this, &NntpClient::socketError);
+    connect(&m_socket, &QAbstractSocket::disconnected, this, &NntpClient::socketDisconnected);
     connect(&m_socket, &QSslSocket::sslErrors, this, &NntpClient::sslErrors);
 }
 
@@ -28,8 +42,10 @@ void NntpClient::connectToServer(const QString &host, quint16 port, const QStrin
                          << "usernameConfigured" << !user.trimmed().isEmpty()
                          << "passwordConfigured" << !password.isEmpty();
     m_user = user; m_password = password; m_tls = tls;
+    m_host = host; m_port = port; m_proxyType = proxyType; m_proxyHost = proxyHost; m_proxyPort = proxyPort;
+    m_hasConnectionConfig = true;
     m_authState = AuthState::None;
-    m_requests.clear();
+    if (!m_recoveryInProgress) m_requests.clear();
     m_requestActive = false;
     m_operation = Operation::None;
     m_awaitingGroupResponse = false;
@@ -54,6 +70,7 @@ void NntpClient::connectToServer(const QString &host, quint16 port, const QStrin
 void NntpClient::readyRead()
 {
     m_connectionTimer.stop();
+    if (m_requestActive) m_requestTimer.start();
     m_buffer += m_socket.readAll();
     while (true) {
         const auto end = m_buffer.indexOf("\r\n");
@@ -178,7 +195,15 @@ void NntpClient::socketError(QAbstractSocket::SocketError)
 {
     m_connectionTimer.stop();
     qCCritical(scoutNntpLog) << "Socket error" << m_socket.errorString();
-    emit errorOccurred(m_socket.errorString());
+    if (m_requestActive) recoverConnection(m_socket.errorString());
+    else emit errorOccurred(m_socket.errorString());
+}
+
+void NntpClient::socketDisconnected()
+{
+    m_connectionTimer.stop();
+    qCWarning(scoutNntpLog) << "NNTP socket disconnected";
+    if (m_requestActive) recoverConnection(QStringLiteral("NNTP connection closed while retrieving data"));
 }
 
 void NntpClient::sslErrors(const QList<QSslError> &errors)
@@ -191,18 +216,28 @@ void NntpClient::sslErrors(const QList<QSslError> &errors)
 
 void NntpClient::sendCommand(const QByteArray &command, Operation operation)
 {
-    if (m_socket.state() != QAbstractSocket::ConnectedState) { finishRequest(); emit errorOccurred(QStringLiteral("Not connected")); startNextRequest(); return; }
+    if (m_socket.state() != QAbstractSocket::ConnectedState) { recoverConnection(QStringLiteral("NNTP connection is no longer active")); return; }
     m_operation = operation;
     m_responseLines.clear();
     m_awaitingMultilineStatus = true;
     qCInfo(scoutNntpLog) << "Sending command" << command;
     m_socket.write(command + "\r\n");
+    m_requestTimer.start();
 }
 
 void NntpClient::startNextRequest()
 {
-    if (m_requestActive || m_requests.isEmpty() || m_socket.state() != QAbstractSocket::ConnectedState) return;
+    if (m_requestActive || m_requests.isEmpty()) return;
+    if (m_socket.state() != QAbstractSocket::ConnectedState) {
+        if (m_hasConnectionConfig && !m_connectionTimer.isActive() && !isConnecting()) {
+            m_recoveryInProgress = true;
+            connectToServer(m_host, m_port, m_user, m_password, m_tls, m_proxyType, m_proxyHost, m_proxyPort);
+        }
+        return;
+    }
+    m_recoveryInProgress = false;
     const Request request = m_requests.dequeue();
+    m_activeRequest = request;
     m_requestActive = true;
     if (request.operation == Operation::List) {
         sendCommand("LIST ACTIVE", Operation::List);
@@ -213,6 +248,7 @@ void NntpClient::startNextRequest()
         m_awaitingMultilineStatus = false;
         qCInfo(scoutNntpLog) << "Requesting POST permission" << request.post.size() << "bytes";
         m_socket.write("POST\r\n");
+        m_requestTimer.start();
     } else {
         m_group = request.group;
         m_requestedFirst = request.first; m_requestedLast = request.last;
@@ -224,16 +260,48 @@ void NntpClient::startNextRequest()
         m_awaitingGroupResponse = true;
         m_socket.write("GROUP " + request.group.toUtf8() + "\r\n");
         qCInfo(scoutNntpLog) << "Selecting group" << request.group << "for operation" << static_cast<int>(request.operation);
+        m_requestTimer.start();
     }
 }
 
 void NntpClient::finishRequest()
 {
+    m_requestTimer.stop();
     m_operation = Operation::None;
     m_awaitingGroupResponse = false;
     m_awaitingMultilineStatus = false;
     m_postAwaitingReady = false;
     m_requestActive = false;
+}
+
+void NntpClient::recoverConnection(const QString &reason)
+{
+    if (m_recoveryInProgress) return;
+    m_recoveryInProgress = true;
+    qCWarning(scoutNntpLog) << reason;
+    if (m_requestActive) {
+        if (m_activeRequest.operation == Operation::Post) {
+            finishRequest();
+            emit errorOccurred(QStringLiteral("The NNTP connection failed while posting. Delivery is uncertain; Scout did not retry the post."));
+        } else {
+            m_requests.prepend(m_activeRequest);
+            finishRequest();
+        }
+    }
+    m_socket.abort();
+    if (!m_hasConnectionConfig || m_requests.isEmpty()) {
+        m_recoveryInProgress = false;
+        emit errorOccurred(reason);
+        return;
+    }
+    emit statusMessage(QStringLiteral("NNTP connection lost; reconnecting…"));
+    QTimer::singleShot(150, this, [this] {
+        if (!m_requests.isEmpty()) {
+            connectToServer(m_host, m_port, m_user, m_password, m_tls, m_proxyType, m_proxyHost, m_proxyPort);
+        } else {
+            m_recoveryInProgress = false;
+        }
+    });
 }
 
 void NntpClient::listGroups()
