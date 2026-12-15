@@ -68,9 +68,11 @@ void NntpClient::readyRead()
             } else if (m_authState == AuthState::WaitingForPassword && line.startsWith("281")) {
                 m_authState = AuthState::None;
                 emit connected();
+                startNextRequest();
             } else if (line.startsWith("2")) {
                 m_authState = AuthState::None;
                 emit connected();
+                startNextRequest();
             } else {
                 m_authState = AuthState::None;
                 emit errorOccurred(QStringLiteral("NNTP authentication failed: %1").arg(QString::fromUtf8(line)));
@@ -140,6 +142,7 @@ void NntpClient::readyRead()
                     m_authState = AuthState::WaitingForUser;
                 } else {
                     emit connected();
+                    startNextRequest();
                 }
             } else emit errorOccurred(QString::fromUtf8(line));
             continue;

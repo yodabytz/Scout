@@ -268,6 +268,35 @@ public:
     using QTreeWidget::QTreeWidget;
 
 protected:
+    void drawRow(QPainter *painter, const QStyleOptionViewItem &option, const QModelIndex &index) const override
+    {
+        QStyleOptionViewItem rowOption(option);
+        if (!(option.state & QStyle::State_Selected)) {
+            const QSettings settings;
+            const QString themeName = settings.value(QStringLiteral("appearance/themeName"), QStringLiteral("Default")).toString();
+            const bool dark = settings.value(QStringLiteral("appearance/darkMode"), false).toBool();
+            const QString mode = dark ? QStringLiteral("dark") : QStringLiteral("light");
+            auto themeColor = [&](const QString &name, const QColor &fallback) {
+                const QVariant value = settings.value(QStringLiteral("appearance/themes/%1/%2/%3").arg(themeName, mode, name));
+                const QColor color = value.canConvert<QColor>() ? value.value<QColor>() : QColor(value.toString());
+                return color.isValid() ? color : fallback;
+            };
+            const QColor body = themeName == QStringLiteral("Default")
+                ? option.palette.color(QPalette::Base)
+                : themeColor(QStringLiteral("bodyBackground"), dark ? QColor(QStringLiteral("#252b32")) : QColor(Qt::white));
+            const QColor alternate = themeName == QStringLiteral("Default")
+                ? option.palette.color(QPalette::AlternateBase)
+                : themeColor(QStringLiteral("alternateBackground"), body.darker(dark ? 112 : 106));
+            const auto *item = itemFromIndex(index);
+            const int stripe = item ? item->data(0, Qt::UserRole + 11).toInt() : index.row();
+            const QColor rowColor = (stripe % 2) == 0 ? alternate : body;
+            rowOption.backgroundBrush = rowColor;
+            rowOption.palette.setBrush(QPalette::Base, rowColor);
+            rowOption.palette.setBrush(QPalette::AlternateBase, rowColor);
+        }
+        QTreeWidget::drawRow(painter, rowOption, index);
+    }
+
     void drawBranches(QPainter *painter, const QRect &rect, const QModelIndex &index) const override
     {
         // Keep the native expander for conversation roots, but leave reply
@@ -304,7 +333,7 @@ public:
         QStyleOptionViewItem themedOption(option);
         const QSettings stripeSettings;
         const QString stripeThemeName = stripeSettings.value(QStringLiteral("appearance/themeName"), QStringLiteral("Default")).toString();
-        if (stripeThemeName != QStringLiteral("Default") && !(option.state & QStyle::State_Selected)) {
+        if (!(option.state & QStyle::State_Selected)) {
             const bool dark = stripeSettings.value(QStringLiteral("appearance/darkMode"), false).toBool();
             const QString stripeMode = dark ? QStringLiteral("dark") : QStringLiteral("light");
             auto color = [&](const QString &name, const QColor &fallback) {
@@ -312,9 +341,15 @@ public:
                 const QColor parsed = value.canConvert<QColor>() ? value.value<QColor>() : QColor(value.toString());
                 return parsed.isValid() ? parsed : fallback;
             };
-            const QColor body = color(QStringLiteral("bodyBackground"), dark ? QColor(QStringLiteral("#252b32")) : QColor(Qt::white));
-            const QColor alternate = color(QStringLiteral("alternateBackground"), body.darker(dark ? 112 : 106));
-            const QColor rowColor = (index.data(Qt::UserRole + 11).toInt() % 2) == 0 ? alternate : body;
+            const QColor body = stripeThemeName == QStringLiteral("Default")
+                ? option.palette.color(QPalette::Base)
+                : color(QStringLiteral("bodyBackground"), dark ? QColor(QStringLiteral("#252b32")) : QColor(Qt::white));
+            const QColor alternate = stripeThemeName == QStringLiteral("Default")
+                ? option.palette.color(QPalette::AlternateBase)
+                : color(QStringLiteral("alternateBackground"), body.darker(dark ? 112 : 106));
+            const auto *item = m_tree->itemFromIndex(index);
+            const int stripe = item ? item->data(0, Qt::UserRole + 11).toInt() : index.row();
+            const QColor rowColor = (stripe % 2) == 0 ? alternate : body;
             themedOption.backgroundBrush = rowColor;
             themedOption.palette.setBrush(QPalette::Base, rowColor);
             themedOption.palette.setBrush(QPalette::AlternateBase, rowColor);
@@ -381,7 +416,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_database(new Da
     m_groupSearch = new QLineEdit; m_groupSearch->setPlaceholderText(tr("Search all groups…")); m_groupSearch->setClearButtonEnabled(true);
     m_groupView = new QComboBox; m_groupView->addItems({tr("All groups"), tr("Subscriptions only")});
     auto *groupPane = new QWidget; auto *groupLayout = new QVBoxLayout(groupPane); groupLayout->setContentsMargins(0, 0, 0, 0); groupLayout->addWidget(m_groupView); groupLayout->addWidget(m_groupSearch); groupLayout->addWidget(m_groups);
-    m_articles = new ArticleTreeWidget; m_articles->setColumnCount(6); m_articles->setHeaderLabels({tr("Subject"), tr("Thread"), tr("Score"), tr("Author"), tr("Lines"), tr("Date")}); m_articles->setUniformRowHeights(true); m_articles->setIndentation(18); m_articles->setRootIsDecorated(true); m_articles->setItemsExpandable(true); m_articles->setExpandsOnDoubleClick(false); m_articles->setAlternatingRowColors(false); m_articles->setMinimumHeight(260);
+    m_articles = new ArticleTreeWidget; m_articles->setColumnCount(6); m_articles->setHeaderLabels({tr("Subject"), tr("Thread"), tr("Score"), tr("Author"), tr("Lines"), tr("Date")}); m_articles->setUniformRowHeights(true); m_articles->setIndentation(18); m_articles->setRootIsDecorated(true); m_articles->setItemsExpandable(true); m_articles->setExpandsOnDoubleClick(false); m_articles->setAlternatingRowColors(true); m_articles->setMinimumHeight(260);
     m_articles->setSelectionBehavior(QAbstractItemView::SelectRows); m_articles->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_articles->header()->setStretchLastSection(true); m_articles->header()->setSectionsMovable(true); m_articles->header()->setCascadingSectionResizes(false);
     m_articles->header()->setSectionsClickable(true);
@@ -738,6 +773,10 @@ void MainWindow::configureServer()
 {
     SettingsDialog dialog(this);
     if (dialog.exec() == QDialog::Accepted) {
+        if (m_profileSwitcher) {
+            QSignalBlocker blocker(m_profileSwitcher);
+            m_profileSwitcher->setCurrentText(QSettings().value(QStringLiteral("activeProfile"), QStringLiteral("Default")).toString());
+        }
         startConnection(dialog);
     }
 }
@@ -746,7 +785,13 @@ void MainWindow::connectServer()
 {
     SettingsDialog dialog(this);
     if (dialog.host().isEmpty()) { configureServer(); return; }
-    startConnection(dialog);
+    if (dialog.exec() == QDialog::Accepted) {
+        if (m_profileSwitcher) {
+            QSignalBlocker blocker(m_profileSwitcher);
+            m_profileSwitcher->setCurrentText(QSettings().value(QStringLiteral("activeProfile"), QStringLiteral("Default")).toString());
+        }
+        startConnection(dialog);
+    }
 }
 
 void MainWindow::connectOnStartup()
@@ -777,7 +822,9 @@ void MainWindow::startConnection(const SettingsDialog &dialog)
 {
     if (dialog.proxyType() != QStringLiteral("none") && dialog.proxyHost().isEmpty()) { QMessageBox::warning(this, tr("Proxy Configuration"), tr("Choose a proxy host or select No proxy.")); return; }
     const QString proxyLabel = dialog.proxyType() == QStringLiteral("none") ? tr("direct") : QStringLiteral("%1 %2:%3").arg(dialog.proxyType().toUpper(), dialog.proxyHost()).arg(dialog.proxyPort());
-    setStatus(tr("Connecting to %1 via %2…").arg(dialog.host(), proxyLabel));
+    const auto profile = QSettings().value(QStringLiteral("activeProfile"), QStringLiteral("Default")).toString();
+    qCInfo(scoutUiLog) << "Starting connection" << "profile" << profile << "host" << dialog.host() << "port" << dialog.port() << "TLS" << dialog.tls();
+    setStatus(tr("Connecting profile %1 to %2 via %3…").arg(profile, dialog.host(), proxyLabel));
     auto proxyType = QNetworkProxy::NoProxy;
     if (dialog.proxyType() == QStringLiteral("socks5")) proxyType = QNetworkProxy::Socks5Proxy;
     else if (dialog.proxyType() == QStringLiteral("http")) proxyType = QNetworkProxy::HttpProxy;
@@ -966,6 +1013,21 @@ void MainWindow::selectGroup(QTreeWidgetItem *item, int)
     m_recentSampleOnly = false;
     m_currentGroup = item->data(0, Qt::UserRole).toString(); m_activity->setRange(0, 0); setStatus(tr("Retrieving new headers for %1…").arg(m_currentGroup));
     qCInfo(scoutUiLog) << "Selecting group from UI" << m_currentGroup;
+    // A group selection is also a valid way to begin a session. Previously a
+    // request was queued while disconnected, but no connection was started,
+    // leaving the UI apparently stuck until the user found Server -> Connect.
+    if (!m_client->isConnected() && !m_client->isConnecting()) {
+        SettingsDialog connection(this);
+        if (connection.host().isEmpty()) {
+            configureServer();
+            if (!m_client->isConnected() && !m_client->isConnecting()) {
+                setStatus(tr("Configure a server before retrieving %1.").arg(m_currentGroup));
+                return;
+            }
+        } else {
+            startConnection(connection);
+        }
+    }
     // Group navigation is unread-first: the count in the group pane is the
     // number of rows the user should see immediately.
     const bool onlyNew = QSettings().value(serverSettingKey(QStringLiteral("onlyNew/%1").arg(m_currentGroup)), false).toBool();
@@ -1138,13 +1200,10 @@ void MainWindow::handleHeaders(const QString &group, const QVector<ArticleHeader
         if (!alternateColor.isValid() && activeTheme != QStringLiteral("Default")) {
             if (bodyColor.isValid()) alternateColor = bodyColor.darker(darkMode ? 112 : 106);
         }
-        if (activeTheme != QStringLiteral("Default") && bodyColor.isValid() && alternateColor.isValid()) {
-            // Paint both stripes explicitly. Qt's macOS style can cache the
-            // alternateBase brush across a live stylesheet change, leaving
-            // half the rows in the previous theme until restart.
-            const QColor rowColor = (renderedRows % 2) == 0 ? alternateColor : bodyColor;
-            for (int column = 0; column < m_articles->columnCount(); ++column) item->setBackground(column, rowColor);
-        }
+        // Row backgrounds are painted by ThreadTreeDelegate. Do not store a
+        // per-cell brush here: Qt styles can let that brush override the
+        // delegate palette differently on macOS and Windows.
+        for (int column = 0; column < m_articles->columnCount(); ++column) item->setBackground(column, QBrush());
         item->setText(2, QString::number(evaluateArticleRules(a, group, a.fields, {}, m_scoreRules).score)); item->setText(3, a.author); item->setText(4, QString::number(a.lines)); item->setText(5, a.date.toString(QStringLiteral("yy/MM/dd HH:mm")));
         item->setTextAlignment(1, Qt::AlignCenter); item->setTextAlignment(2, Qt::AlignRight | Qt::AlignVCenter); item->setTextAlignment(4, Qt::AlignRight | Qt::AlignVCenter);
         const bool dark = QSettings().value(QStringLiteral("appearance/darkMode"), false).toBool();
@@ -1193,6 +1252,13 @@ void MainWindow::handleHeaders(const QString &group, const QVector<ArticleHeader
     // Reapply the header-selected order after rebuilding the article tree.
     // QTreeWidget sorts sibling sets while retaining each parent/child link.
     m_articles->sortItems(m_articleSortColumn, m_articleSortOrder);
+    int visualStripe = 0;
+    std::function<void(QTreeWidgetItem *)> renumberStripes = [&](QTreeWidgetItem *item) {
+        if (!item) return;
+        item->setData(0, Qt::UserRole + 11, visualStripe++);
+        for (int child = 0; child < item->childCount(); ++child) renumberStripes(item->child(child));
+    };
+    for (int root = 0; root < m_articles->topLevelItemCount(); ++root) renumberStripes(m_articles->topLevelItem(root));
     m_articles->setUpdatesEnabled(true);
     if (noNewWithUnread) setStatus(tr("No new articles; showing %1 unread cached articles in %2.").arg(cachedUnread).arg(group));
     else if (noNewNormal) setStatus(tr("No new articles in %1.").arg(group));
@@ -1636,21 +1702,40 @@ void MainWindow::applyTheme(bool dark)
         // accent or alternate color.
         const QString alternate = themeColor(QStringLiteral("alternateBackground"), QColor(background).darker(dark ? 112 : 106).name());
         const QString selectionText = themeColor(QStringLiteral("selectionText"), foreground);
+        const QColor selectionBackgroundColor(accent);
+        QColor readableSelectionText(selectionText);
+        // Imported themes can contain an old or invalid selectionText value.
+        // Never allow a dark label on a dark selected row, or a light label on
+        // a light selected row. Keep the theme's requested value when it has
+        // adequate contrast and repair only the unsafe case at runtime.
+        const int backgroundLuma = qGray(selectionBackgroundColor.rgb());
+        const int textLuma = qGray(readableSelectionText.rgb());
+        if (!readableSelectionText.isValid()
+            || qAbs(backgroundLuma - textLuma) < 96) {
+            readableSelectionText = backgroundLuma < 128 ? QColor(Qt::white) : QColor(Qt::black);
+        }
+        const QString readableSelectionTextName = readableSelectionText.name();
         QPalette themedPalette = qApp->palette();
         themedPalette.setColor(QPalette::Base, QColor(background));
         themedPalette.setColor(QPalette::AlternateBase, QColor(alternate));
         themedPalette.setColor(QPalette::Text, QColor(foreground));
         themedPalette.setColor(QPalette::WindowText, QColor(foreground));
-        themedPalette.setColor(QPalette::HighlightedText, QColor(selectionText));
+        themedPalette.setColor(QPalette::Highlight, selectionBackgroundColor);
+        themedPalette.setColor(QPalette::HighlightedText, readableSelectionText);
         m_articles->setPalette(themedPalette);
         m_groups->setPalette(themedPalette);
-        style += QStringLiteral(" QMainWindow, QToolBar, QMenuBar { background:%1; color:%2; } QMenuBar::item, QMenu, QMenu::item { color:%2; } QMenu { background:%1; border:1px solid %4; } QMenu::item:selected { background:%3; color:%6; } QToolButton, QHeaderView::section, QLabel#articleMeta { color:%2; } QTreeWidget, QTableWidget { background:%1; } QTreeWidget::item, QTableWidget::item { color:%2; } QTreeWidget::item { border-bottom:1px solid %4; } QTreeWidget::item:selected, QTableWidget::item:selected { background:%3; color:%6; } QComboBox, QComboBox QAbstractItemView, QTextBrowser, QTextEdit, QLineEdit { background:%1; color:%2; selection-background-color:%3; selection-color:%6; } QHeaderView::section { background:%1; border-color:%4; } QWidget#articleHeader { background:%1; border-color:%4; } QStatusBar, QStatusBar QLabel { background:%1; color:%2; } QSplitter::handle { background:%4; }").arg(background, foreground, accent, border, alternate, selectionText);
+        style += QStringLiteral(" QMainWindow, QToolBar, QMenuBar { background:%1; color:%2; } QMenuBar::item, QMenu, QMenu::item { color:%2; } QMenu { background:%1; border:1px solid %4; } QMenu::item:selected { background:%3; color:%6; } QToolButton, QHeaderView::section, QLabel#articleMeta { color:%2; } QTreeWidget, QTableWidget { background:%1; alternate-background-color:%5; } QTreeWidget::item, QTableWidget::item { color:%2; } QTreeWidget::item { border-bottom:1px solid %4; } QTreeWidget::item:selected, QTableWidget::item:selected { background:%3; color:%6; } QComboBox, QComboBox QAbstractItemView, QTextBrowser, QTextEdit, QLineEdit { background:%1; color:%2; selection-background-color:%3; selection-color:%6; } QHeaderView::section { background:%1; border-color:%4; } QWidget#articleHeader { background:%1; border-color:%4; } QStatusBar, QStatusBar QLabel { background:%1; color:%2; } QSplitter::handle { background:%4; }").arg(background, foreground, accent, border, alternate, readableSelectionTextName);
     } else {
-        // Do not retain a custom view palette after returning to Default.
-        // QTreeWidget stores its own palette, so restarting used to be the
-        // only way to clear colors inherited from a custom theme.
-        m_articles->setPalette(qApp->palette());
-        m_groups->setPalette(qApp->palette());
+        // Explicitly replace view-local palettes and any view-local style
+        // state. macOS keeps resolved palette roles on QTreeWidget after a
+        // custom theme has been applied; assigning qApp->palette() alone can
+        // leave the old body and alternate surfaces visible until restart.
+        m_articles->setStyleSheet(QString());
+        m_groups->setStyleSheet(QString());
+        m_reader->setStyleSheet(QString());
+        m_articles->setPalette(palette);
+        m_groups->setPalette(palette);
+        m_reader->setPalette(palette);
     }
     setStyleSheet(style);
     // Existing item brushes and native view palettes can otherwise remain
@@ -1659,19 +1744,21 @@ void MainWindow::applyTheme(bool dark)
     // theme, regardless of whether a group is currently selected.
     for (int row = 0; row < m_groups->topLevelItemCount(); ++row)
         updateGroupSubscriptionUi(m_groups->topLevelItem(row));
-    // Theme changes are strictly visual. An empty current-header list must
-    // not be passed through handleHeaders(), because that routine correctly
-    // treats an empty server response as a retrieval decision and may start
-    // an NNTP request. Repaint the existing UI only.
-    if (!m_currentGroup.isEmpty() && !m_currentHeaders.isEmpty()) {
-        const QSignalBlocker articleSignals(m_articles);
-        const QSignalBlocker groupSignals(m_groups);
-        handleHeaders(m_currentGroup, m_currentHeaders);
-    } else renderArticle();
+    // Theme changes are strictly visual. Never call handleHeaders() here:
+    // that routine owns retrieval decisions and cache merging. Re-entering it
+    // during a live theme change caused some platform builds to look as if
+    // they were refreshing or downloading the selected group. Keep the
+    // existing article tree and article selection intact and repaint only.
+    renderArticle();
     m_groups->viewport()->update();
     m_articles->viewport()->update();
+    m_groups->header()->viewport()->update();
+    m_articles->header()->viewport()->update();
     m_reader->viewport()->update();
     statusBar()->update();
+    qApp->style()->unpolish(this);
+    qApp->style()->polish(this);
+    ensurePolished();
     // Repaint the existing article items directly as well. This avoids
     // relying on a platform style to re-evaluate alternateBase after a live
     // theme switch, and it also works when there is no current header fetch.
@@ -1682,17 +1769,20 @@ void MainWindow::applyTheme(bool dark)
         const QColor color = value.canConvert<QColor>() ? value.value<QColor>() : QColor(value.toString());
         return color.isValid() ? color : fallback;
     };
-    const QColor themedBody = readThemeColor(QStringLiteral("bodyBackground"), activeMode == QStringLiteral("dark") ? QColor(QStringLiteral("#252b32")) : QColor(Qt::white));
-    const QColor themedAlternate = readThemeColor(QStringLiteral("alternateBackground"), themedBody.darker(activeMode == QStringLiteral("dark") ? 112 : 106));
-    int stripe = 0;
+    const QColor themedText = readThemeColor(QStringLiteral("bodyText"), activeMode == QStringLiteral("dark") ? QColor(QStringLiteral("#e7edf3")) : QColor(QStringLiteral("#23313d")));
+    const QColor themedEmail = readThemeColor(QStringLiteral("headerEmail"), activeMode == QStringLiteral("dark") ? QColor(QStringLiteral("#91b8dc")) : QColor(QStringLiteral("#356f9f")));
     std::function<void(QTreeWidgetItem *)> repaintRows = [&](QTreeWidgetItem *item) {
         if (!item) return;
-        if (activeTheme == QStringLiteral("Default")) {
-            for (int column = 0; column < m_articles->columnCount(); ++column) item->setBackground(column, QBrush());
-        } else {
-            const QColor rowColor = (stripe++ % 2) == 0 ? themedAlternate : themedBody;
-            for (int column = 0; column < m_articles->columnCount(); ++column) item->setBackground(column, rowColor);
-        }
+        const int articleIndex = item->data(0, Qt::UserRole).toInt();
+        const bool read = articleIndex >= 0 && articleIndex < m_currentHeaders.size() && m_currentHeaders.at(articleIndex).read;
+        const QColor rowText = read ? themedText.darker(activeMode == QStringLiteral("dark") ? 145 : 125) : themedText;
+        item->setForeground(0, rowText);
+        item->setForeground(1, read ? rowText : themedEmail);
+        item->setForeground(2, read ? rowText : themedEmail);
+        item->setForeground(3, rowText);
+        item->setForeground(4, rowText);
+        item->setForeground(5, rowText);
+        for (int column = 0; column < m_articles->columnCount(); ++column) item->setBackground(column, QBrush());
         for (int child = 0; child < item->childCount(); ++child) repaintRows(item->child(child));
     };
     for (int row = 0; row < m_articles->topLevelItemCount(); ++row) repaintRows(m_articles->topLevelItem(row));
@@ -1853,7 +1943,6 @@ void MainWindow::customizeTheme()
         for (int i = 0; i < names.size(); ++i) settings.setValue(QStringLiteral("appearance/themes/%1/%2/%3").arg(selectedTheme, mode, names.at(i)), buttons.at(i)->property("themeColor"));
     }
     settings.sync(); applyTheme(settings.value(QStringLiteral("appearance/darkMode"), false).toBool()); renderArticle();
-    if (!m_currentGroup.isEmpty() && !m_currentHeaders.isEmpty()) handleHeaders(m_currentGroup, m_currentHeaders);
 }
 
 void MainWindow::loadScoreRules()

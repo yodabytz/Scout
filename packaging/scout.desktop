@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Scout
+GenericName=Usenet Newsreader
+Comment=Read and post Usenet articles
+Exec=scout
+Icon=scout
+Terminal=false
+Categories=Network;News;Qt;
+StartupNotify=true

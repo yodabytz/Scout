@@ -108,6 +108,11 @@ target_link_libraries(scout_binary_tests PRIVATE scout_core Qt6::Test)
 add_test(NAME scout_binary_tests COMMAND scout_binary_tests)
 
 install(TARGETS scout RUNTIME DESTINATION bin BUNDLE DESTINATION .)
+install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/packaging/scout.desktop"
+    DESTINATION share/applications)
+install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/scout-icon.png"
+    DESTINATION share/icons/hicolor/256x256/apps
+    RENAME scout.png)
 
 if(APPLE)
     # Run after the bundle has been copied to the requested install prefix.
@@ -115,3 +120,23 @@ if(APPLE)
     # names to @rpath-relative paths. This also works with staging prefixes.
     install(SCRIPT "${CMAKE_CURRENT_BINARY_DIR}/ScoutMacDeploy.cmake")
 endif()
+
+set(CPACK_PACKAGE_NAME "scout")
+set(CPACK_PACKAGE_VENDOR "Scout Project")
+set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Cross-platform graphical Usenet newsreader")
+set(CPACK_PACKAGE_DESCRIPTION "Scout is a Qt desktop Usenet newsreader with threaded reading, NNTP profiles, scoring, MIME and binary support.")
+set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
+set(CPACK_PACKAGE_CONTACT "Scout Project")
+set(CPACK_RESOURCE_FILE_LICENSE "${CMAKE_CURRENT_SOURCE_DIR}/README.md")
+set(CPACK_GENERATOR "DEB")
+set(CPACK_DEBIAN_FILE_NAME DEB-DEFAULT)
+set(CPACK_DEBIAN_PACKAGE_SECTION "net")
+set(CPACK_DEBIAN_PACKAGE_PRIORITY "optional")
+set(CPACK_DEBIAN_PACKAGE_ARCHITECTURE "amd64")
+# Do not let dpkg-shlibdeps encode only the package naming convention of the
+# build host. Ubuntu's t64 transition renamed the Qt runtime packages while
+# keeping the Qt shared-library ABI; a package built on a t64 host must also
+# install on a compatible pre-t64 Ubuntu flavor.
+set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS OFF)
+set(CPACK_DEBIAN_PACKAGE_DEPENDS "libc6 (>= 2.34), libgcc-s1 (>= 3.0), libstdc++6 (>= 5), libqt6core6t64 (>= 6.4.0) | libqt6core6 (>= 6.4.0), libqt6gui6t64 (>= 6.4.0) | libqt6gui6 (>= 6.4.0), libqt6widgets6t64 (>= 6.4.0) | libqt6widgets6 (>= 6.4.0), libqt6network6t64 (>= 6.4.0) | libqt6network6 (>= 6.4.0), libqt6sql6t64 (>= 6.1.2) | libqt6sql6 (>= 6.1.2), libqt6sql6-sqlite (>= 6.4.0)")
+include(CPack)

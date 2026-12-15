@@ -13,6 +13,8 @@ class NntpClient final : public QObject {
     Q_OBJECT
 public:
     explicit NntpClient(QObject *parent = nullptr);
+    bool isConnected() const { return m_socket.state() == QAbstractSocket::ConnectedState; }
+    bool isConnecting() const { return m_socket.state() == QAbstractSocket::ConnectingState || m_socket.state() == QAbstractSocket::HostLookupState; }
     void connectToServer(const QString &host, quint16 port, const QString &user = {}, const QString &password = {}, bool tls = true,
                          QNetworkProxy::ProxyType proxyType = QNetworkProxy::NoProxy, const QString &proxyHost = {}, quint16 proxyPort = 0);
     void listGroups();
