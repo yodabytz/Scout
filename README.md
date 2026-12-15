@@ -2,10 +2,10 @@
 
 Scout is a C++20/Qt 6 desktop Usenet reader inspired by Forté Agent and Pan.
 
-On Debian/Ubuntu, install the Qt SQLite plugin before running Scout:
+On Debian/Ubuntu, install Ninja, Qt 6, and the Qt SQLite plugin before building Scout:
 
 ```sh
-sudo apt install qt6-base-dev libqt6sql6-sqlite
+sudo apt install ninja-build qt6-base-dev libqt6sql6-sqlite
 ```
 
 ## Build
@@ -23,9 +23,10 @@ The first working slice provides a Qt Widgets three-pane reader, SQLite persiste
 
 Scout themes are portable JSON files with the `.scout-theme.json` extension.
 Install one from **View → Customize Theme → Install Theme…**. The included
-`themes/Ember.scout-theme.json` and `themes/Tokyo-Night-Moon.scout-theme.json`
-are examples. A theme contains light and dark palettes for body, headers,
-quotes, borders, and alternating article rows, plus reading fonts and sizes.
+`themes/Agent-95.scout-theme.json`, `themes/Ember.scout-theme.json`, and
+`themes/Tokyo-Night-Moon.scout-theme.json` are examples. A theme contains light
+and dark palettes for body, headers, quotes, borders, selected text, and
+alternating article rows, plus reading fonts and sizes.
 
 To create a theme, open **View → Customize Theme → New Theme…**, give it a
 name, edit the colors, and type hexadecimal values such as `#30241e` directly
