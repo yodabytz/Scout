@@ -1,0 +1,38 @@
+{
+  "scoutThemeVersion": 1,
+  "name": "Tokyo Night Moon",
+  "fontFamily": "SF Pro Text",
+  "quoteFontFamily": "Menlo",
+  "fontSize": 13,
+  "quoteFontSize": 12,
+  "modes": {
+    "dark": {
+      "bodyText": "#c8d3f5",
+      "bodyBackground": "#222436",
+      "alternateBackground": "#1b1d2b",
+      "headerText": "#82aaff",
+      "headerLabel": "#828bb8",
+      "headerValue": "#c8d3f5",
+      "headerEmail": "#86e1fc",
+      "quote1": "#82aaff",
+      "quote2": "#c3e88d",
+      "quote3": "#c099ff",
+      "quote4": "#ffc777",
+      "border": "#444a73"
+    },
+    "light": {
+      "bodyText": "#c8d3f5",
+      "bodyBackground": "#222436",
+      "alternateBackground": "#1b1d2b",
+      "headerText": "#82aaff",
+      "headerLabel": "#828bb8",
+      "headerValue": "#c8d3f5",
+      "headerEmail": "#86e1fc",
+      "quote1": "#82aaff",
+      "quote2": "#c3e88d",
+      "quote3": "#c099ff",
+      "quote4": "#ffc777",
+      "border": "#444a73"
+    }
+  }
+}

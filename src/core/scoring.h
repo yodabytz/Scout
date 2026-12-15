@@ -16,7 +16,7 @@ struct ScoreRule {
     int points = 0;
     MatchMode matchMode = Contains;
     Action action = Score;
-    // Kept for settings compatibility with Scout 0.1.0.
+    // Kept for settings compatibility with Scout 0.1.0 and earlier.
     bool regularExpression = false;
 };
 

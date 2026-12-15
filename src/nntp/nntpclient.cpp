@@ -101,6 +101,15 @@ void NntpClient::readyRead()
                 finishRequest();
                 emit errorOccurred(QString::fromUtf8(line));
                 startNextRequest();
+            } else if (m_pendingOperation == Operation::GroupRange) {
+                const auto fields = line.simplified().split(' ');
+                if (fields.size() >= 4) {
+                    emit groupRange(m_group, fields.at(2).toLongLong(), fields.at(3).toLongLong());
+                }
+                m_pendingAfterGroup.clear();
+                m_pendingOperation = Operation::None;
+                finishRequest();
+                startNextRequest();
             } else if (!m_pendingAfterGroup.isEmpty()) {
                 auto command = m_pendingAfterGroup;
                 if (m_pendingOperation == Operation::Headers) {
@@ -207,6 +216,7 @@ void NntpClient::startNextRequest()
         m_pendingAfterGroup = request.operation == Operation::Headers
             ? "XOVER " + QByteArray::number(request.first) + "-" + QByteArray::number(request.last)
             : "ARTICLE " + QByteArray::number(request.number);
+        if (request.operation == Operation::GroupRange) m_pendingAfterGroup.clear();
         m_pendingOperation = request.operation;
         m_awaitingGroupResponse = true;
         m_socket.write("GROUP " + request.group.toUtf8() + "\r\n");
@@ -226,6 +236,12 @@ void NntpClient::finishRequest()
 void NntpClient::listGroups()
 {
     m_requests.enqueue(Request{Operation::List});
+    startNextRequest();
+}
+
+void NntpClient::probeGroup(const QString &group)
+{
+    m_requests.enqueue(Request{Operation::GroupRange, group});
     startNextRequest();
 }
 
@@ -273,8 +289,9 @@ void NntpClient::finishResponse(const QList<QByteArray> &lines)
             if (separator < 0) continue;
             const auto name = header.left(separator).toLower();
             const auto value = header.mid(separator + 1).trimmed();
-            if (name == "subject") article.header.subject = value;
-            else if (name == "from") article.header.author = value;
+            const auto decodedValue = decodeHeaderValue(value.toUtf8());
+            if (name == "subject") article.header.subject = decodedValue;
+            else if (name == "from") article.header.author = decodedValue;
             else if (name == "message-id") article.header.messageId = value;
             else if (name == "references") article.header.references = value;
         }

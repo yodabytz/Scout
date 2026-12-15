@@ -13,6 +13,11 @@ private slots:
         QCOMPARE(article.lines, 8);
     }
 
+    void decodesUtf8EncodedEmojiHeaders() {
+        const auto article = parseOverviewLine("43\tEmoji subject\t=?UTF-8?B?8J+YgA==?= Alice <emoji@example.net>\tThu, 12 Dec 2024 10:00:00 +0000\t<43@example.com>\t\t10\t1");
+        QCOMPARE(article.author, QString::fromUtf8("😀 Alice <emoji@example.net>"));
+    }
+
     void quotesText() { QCOMPARE(quoteText("one\ntwo"), QStringLiteral("> one\n> two")); }
 };
 

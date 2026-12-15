@@ -19,6 +19,18 @@ ctest --test-dir build --output-on-failure
 
 The first working slice provides a Qt Widgets three-pane reader, SQLite persistence, newsgroup listing, XOVER header retrieval, on-demand ARTICLE retrieval, and a basic test suite. Configure a server from **Server → Configure…**.
 
+## Themes
+
+Scout themes are portable JSON files with the `.scout-theme.json` extension.
+Install one from **View → Customize Theme → Install Theme…**. The included
+`themes/Ember.scout-theme.json` and `themes/Tokyo-Night-Moon.scout-theme.json`
+are examples. A theme contains light and dark palettes for body, headers,
+quotes, borders, and alternating article rows, plus reading fonts and sizes.
+
+To create a theme, open **View → Customize Theme → New Theme…**, give it a
+name, edit the colors, and type hexadecimal values such as `#30241e` directly
+into the color editor. Export it with **Export Theme…** to share the JSON file.
+
 ## macOS Apple Silicon and Intel builds
 
 Scout has no architecture-specific application code. The macOS presets select the

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(Scout VERSION 0.1.0 LANGUAGES CXX)
+project(Scout VERSION 0.1.2 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -79,8 +79,8 @@ target_link_libraries(scout PRIVATE scout_core Qt6::Widgets)
 set_target_properties(scout PROPERTIES
     MACOSX_BUNDLE_GUI_IDENTIFIER "com.scout.newsreader"
     MACOSX_BUNDLE_BUNDLE_NAME "Scout"
-    MACOSX_BUNDLE_BUNDLE_VERSION "0.1.0"
-    MACOSX_BUNDLE_SHORT_VERSION_STRING "0.1.0"
+    MACOSX_BUNDLE_BUNDLE_VERSION "0.1.2"
+    MACOSX_BUNDLE_SHORT_VERSION_STRING "0.1.2"
     MACOSX_BUNDLE_ICON_FILE "scout.icns"
     MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/src/app/Info.plist.in"
 )

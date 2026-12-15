@@ -16,6 +16,7 @@ public:
     void connectToServer(const QString &host, quint16 port, const QString &user = {}, const QString &password = {}, bool tls = true,
                          QNetworkProxy::ProxyType proxyType = QNetworkProxy::NoProxy, const QString &proxyHost = {}, quint16 proxyPort = 0);
     void listGroups();
+    void probeGroup(const QString &group);
     void getHeaders(const QString &group, qint64 first = 0, qint64 last = 0);
     void getArticle(const QString &group, qint64 number);
     void post(const QByteArray &article);
@@ -36,7 +37,7 @@ private slots:
     void sslErrors(const QList<QSslError> &errors);
 
 private:
-    enum class Operation { None, List, Headers, Article, Post };
+    enum class Operation { None, List, GroupRange, Headers, Article, Post };
     struct Request {
         Operation operation = Operation::None;
         QString group;

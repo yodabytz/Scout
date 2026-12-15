@@ -4,7 +4,38 @@
 
 QString decodeHeaderValue(const QByteArray &value)
 {
-    return QString::fromUtf8(value).trimmed();
+    const QString input = QString::fromUtf8(value).trimmed();
+    static const QRegularExpression encodedWord(QStringLiteral("=\\?([^?]+)\\?([bBqQ])\\?([^?]*)\\?="));
+    QString output;
+    int cursor = 0;
+    auto matches = encodedWord.globalMatch(input);
+    while (matches.hasNext()) {
+        const auto match = matches.next();
+        output += input.mid(cursor, match.capturedStart() - cursor);
+        QByteArray encoded = match.captured(3).toLatin1();
+        QByteArray decoded;
+        if (match.captured(2).compare(QStringLiteral("B"), Qt::CaseInsensitive) == 0) {
+            decoded = QByteArray::fromBase64(encoded);
+        } else {
+            decoded.reserve(encoded.size());
+            for (int i = 0; i < encoded.size(); ++i) {
+                if (encoded.at(i) == '_') { decoded.append(' '); continue; }
+                if (encoded.at(i) == '=' && i + 2 < encoded.size()) {
+                    bool ok = false; const int byte = QByteArray(encoded.constData() + i + 1, 2).toInt(&ok, 16);
+                    if (ok) { decoded.append(static_cast<char>(byte)); i += 2; continue; }
+                }
+                decoded.append(encoded.at(i));
+            }
+        }
+        // UTF-8 is the normal Usenet charset for emoji. Latin-1 provides a
+        // safe fallback for legacy encoded words without losing the rest.
+        const QString decodedText = match.captured(1).compare(QStringLiteral("utf-8"), Qt::CaseInsensitive) == 0
+            ? QString::fromUtf8(decoded) : QString::fromLatin1(decoded);
+        output += decodedText;
+        cursor = match.capturedEnd();
+    }
+    output += input.mid(cursor);
+    return output;
 }
 
 ArticleHeader parseOverviewLine(const QByteArray &line)

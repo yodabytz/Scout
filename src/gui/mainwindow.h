@@ -124,6 +124,8 @@ private:
     bool m_expandingThread = false;
     bool m_userSelectedGroup = false;
     bool m_recentSampleOnly = false;
+    bool m_applyRulesToCurrentView = false;
+    bool m_pendingInitialHeaderPrompt = false;
     qint64 m_lastServerLow = 0;
     qint64 m_lastServerHigh = 0;
     int m_articleSortColumn = 5;
