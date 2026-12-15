@@ -31,6 +31,7 @@
 #include <QCryptographicHash>
 #include <QDockWidget>
 #include <QProgressBar>
+#include <QPlainTextEdit>
 #include <QDialogButtonBox>
 #include <QFontComboBox>
 #include <QFontDatabase>
@@ -2341,44 +2342,238 @@ void MainWindow::followUpToGroup()
 void MainWindow::composePost(const QString &initialGroup, const QString &initialSubject, const QString &initialBody,
                              const QString &replyToMessageId, const QString &replyToReferences)
 {
-    QDialog dialog(this); dialog.setWindowTitle(tr("Compose Usenet Post")); dialog.resize(760, 600);
-    auto *group = new QLineEdit(&dialog); group->setText(initialGroup); group->setPlaceholderText(tr("target.group"));
-    auto *subject = new QLineEdit(&dialog); subject->setText(initialSubject); subject->setPlaceholderText(tr("Subject"));
-    auto *body = new QTextEdit(&dialog); body->setAcceptRichText(false); body->setPlainText(initialBody); body->setPlaceholderText(tr("Write your plain-text post…"));
-    const auto profile = QSettings().value(QStringLiteral("activeProfile"), QStringLiteral("Default")).toString();
-    const auto profilePrefix = QStringLiteral("profiles/%1/").arg(profile); const auto identity = QSettings().value(profilePrefix + QStringLiteral("profile/realName")).toString().trimmed() + QStringLiteral(" <") + QSettings().value(profilePrefix + QStringLiteral("profile/from")).toString().trimmed() + QStringLiteral(">");
-    auto *details = new QGroupBox(tr("Post details"), &dialog); auto *form = new QFormLayout(details); form->addRow(tr("Newsgroup:"), group); form->addRow(tr("Subject:"), subject); form->addRow(tr("Posting as:"), new QLabel(identity, details));
-    auto *message = new QGroupBox(tr("Message"), &dialog); auto *messageLayout = new QVBoxLayout(message); messageLayout->addWidget(body);
-    auto *count = new QLabel(message); count->setAlignment(Qt::AlignRight); messageLayout->addWidget(count); connect(body, &QTextEdit::textChanged, &dialog, [body, count] { count->setText(QObject::tr("%1 characters").arg(body->toPlainText().size())); }); count->setText(tr("%1 characters").arg(body->toPlainText().size()));
-    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel | QDialogButtonBox::Ok, &dialog); buttons->button(QDialogButtonBox::Ok)->setText(tr("Post"));
-    auto *layout = new QVBoxLayout(&dialog); layout->setContentsMargins(14, 14, 14, 14); layout->setSpacing(10); layout->addWidget(details); layout->addWidget(message, 1); layout->addWidget(buttons); connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject); connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
-    if (dialog.exec() != QDialog::Accepted) return;
-    const auto destination = group->text().trimmed(); const auto title = subject->text().trimmed();
-    if (destination.isEmpty() || title.isEmpty()) { QMessageBox::warning(this, tr("Cannot Post"), tr("A newsgroup and subject are required.")); return; }
-    const auto prefix = QStringLiteral("profiles/%1/").arg(profile); const auto address = QSettings().value(prefix + QStringLiteral("profile/from")).toString().trimmed(); const auto realName = QSettings().value(prefix + QStringLiteral("profile/realName")).toString().trimmed();
-    if (address.isEmpty()) { QMessageBox::warning(this, tr("Cannot Post"), tr("Configure a From address in Server → Configure → Profiles first.")); return; }
-    const auto from = realName.isEmpty() ? address : QStringLiteral("%1 <%2>").arg(realName, address);
-    QString bodyText = body->toPlainText();
-    const auto signature = QSettings().value(prefix + QStringLiteral("profile/signature")).toString();
-    if (!signature.trimmed().isEmpty()) { if (!bodyText.isEmpty() && !bodyText.endsWith(QLatin1Char('\n'))) bodyText += QLatin1Char('\n'); bodyText += QStringLiteral("\n-- \n") + signature; }
-    QStringList lines = bodyText.replace(QStringLiteral("\r\n"), QStringLiteral("\n")).replace(QLatin1Char('\r'), QLatin1Char('\n')).split(QLatin1Char('\n'));
-    for (auto &line : lines) if (line.startsWith(QLatin1Char('.'))) line.prepend(QLatin1Char('.'));
-    const auto payload = lines.join(QStringLiteral("\r\n")).toUtf8();
-    const auto xface = QSettings().value(prefix + QStringLiteral("profile/xface")).toString().trimmed();
-    QByteArray article; article += "From: " + from.toUtf8() + "\r\n"; article += "Newsgroups: " + destination.toUtf8() + "\r\n"; article += "Subject: " + title.toUtf8() + "\r\n"; article += "Date: " + QDateTime::currentDateTimeUtc().toString(Qt::RFC2822Date).toUtf8() + "\r\n";
-    if (!replyToMessageId.trimmed().isEmpty()) {
-        QStringList references;
-        for (const auto &reference : replyToReferences.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts)) if (reference.startsWith(QLatin1Char('<')) && reference.endsWith(QLatin1Char('>'))) references << reference;
-        if (!references.contains(replyToMessageId.trimmed())) references << replyToMessageId.trimmed();
-        article += "References: " + references.join(QLatin1Char(' ')).toUtf8() + "\r\n";
-        article += "In-Reply-To: " + replyToMessageId.trimmed().toUtf8() + "\r\n";
-        article += "Followup-To: " + destination.toUtf8() + "\r\n";
-        qCInfo(scoutUiLog) << "Posting follow-up" << title << "group" << destination << "messageId" << replyToMessageId << "references" << references.join(QLatin1Char(' '));
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Compose Usenet Post"));
+    dialog.resize(820, 700);
+    auto *group = new QLineEdit(&dialog);
+    group->setText(initialGroup);
+    group->setPlaceholderText(tr("target.group"));
+    auto *subject = new QLineEdit(&dialog);
+    subject->setText(initialSubject);
+    subject->setPlaceholderText(tr("Subject"));
+    auto *body = new QTextEdit(&dialog);
+    body->setAcceptRichText(false);
+    body->setPlainText(initialBody);
+    body->setPlaceholderText(tr("Write your plain-text post…"));
+
+    QSettings settings;
+    const auto profile = settings.value(QStringLiteral("activeProfile"), QStringLiteral("Default")).toString();
+    const auto prefix = QStringLiteral("profiles/%1/").arg(profile);
+    const auto identity = settings.value(prefix + QStringLiteral("profile/realName")).toString().trimmed()
+        + QStringLiteral(" <") + settings.value(prefix + QStringLiteral("profile/from")).toString().trimmed() + QStringLiteral(">");
+
+    auto *details = new QGroupBox(tr("Post details"), &dialog);
+    auto *form = new QFormLayout(details);
+    form->addRow(tr("Newsgroup:"), group);
+    form->addRow(tr("Subject:"), subject);
+    form->addRow(tr("Posting as:"), new QLabel(identity, details));
+
+    auto *custom = new QGroupBox(tr("Custom outgoing headers"), &dialog);
+    custom->setToolTip(tr("Optional headers added to this post. They are saved as defaults for the active profile when you post."));
+    auto *customLayout = new QVBoxLayout(custom);
+    auto *headers = new QTableWidget(custom);
+    headers->setColumnCount(2);
+    headers->setHorizontalHeaderLabels({tr("Header name"), tr("Value")});
+    headers->horizontalHeader()->setStretchLastSection(true);
+    headers->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+    headers->setSelectionBehavior(QAbstractItemView::SelectRows);
+    headers->setSelectionMode(QAbstractItemView::SingleSelection);
+    headers->setMinimumHeight(105);
+    const int savedHeaderCount = settings.beginReadArray(prefix + QStringLiteral("profile/customHeaders"));
+    for (int i = 0; i < savedHeaderCount; ++i) {
+        settings.setArrayIndex(i);
+        const auto name = settings.value(QStringLiteral("name")).toString();
+        const auto value = settings.value(QStringLiteral("value")).toString();
+        if (name.isEmpty()) continue;
+        const int row = headers->rowCount();
+        headers->insertRow(row);
+        headers->setItem(row, 0, new QTableWidgetItem(name));
+        headers->setItem(row, 1, new QTableWidgetItem(value));
     }
-    // Do not invent a client-domain Message-ID. The posting server owns the
-    // final globally unique ID; RootBadger uses it to index and thread posts.
-    if (!xface.isEmpty()) article += "X-Face: " + xface.toUtf8() + "\r\n"; article += "User-Agent: Scout\r\n\r\n"; article += payload; article += "\r\n";
-    m_activity->setRange(0, 0); setStatus(tr("Posting to %1…").arg(destination)); m_client->post(article);
+    settings.endArray();
+    auto *headerButtons = new QHBoxLayout;
+    auto *addHeader = new QPushButton(tr("Add header"), custom);
+    auto *removeHeader = new QPushButton(tr("Remove selected"), custom);
+    headerButtons->addWidget(addHeader);
+    headerButtons->addWidget(removeHeader);
+    headerButtons->addStretch(1);
+    customLayout->addWidget(headers);
+    customLayout->addLayout(headerButtons);
+    connect(addHeader, &QPushButton::clicked, &dialog, [headers] {
+        const int row = headers->rowCount();
+        headers->insertRow(row);
+        headers->setItem(row, 0, new QTableWidgetItem(QStringLiteral("X-")));
+        headers->setItem(row, 1, new QTableWidgetItem);
+        headers->setCurrentCell(row, 0);
+        headers->editItem(headers->item(row, 0));
+    });
+    connect(removeHeader, &QPushButton::clicked, &dialog, [headers] {
+        const int row = headers->currentRow();
+        if (row >= 0) headers->removeRow(row);
+    });
+
+    auto *message = new QGroupBox(tr("Message"), &dialog);
+    auto *messageLayout = new QVBoxLayout(message);
+    messageLayout->addWidget(body);
+    auto *count = new QLabel(message);
+    count->setAlignment(Qt::AlignRight);
+    messageLayout->addWidget(count);
+    connect(body, &QTextEdit::textChanged, &dialog, [body, count] {
+        count->setText(QObject::tr("%1 characters").arg(body->toPlainText().size()));
+    });
+    count->setText(tr("%1 characters").arg(body->toPlainText().size()));
+
+    auto buildArticle = [&, this](QByteArray *result, QString *error) {
+        const auto destination = group->text().trimmed();
+        const auto title = subject->text().trimmed();
+        const auto address = settings.value(prefix + QStringLiteral("profile/from")).toString().trimmed();
+        const auto realName = settings.value(prefix + QStringLiteral("profile/realName")).toString().trimmed();
+        if (destination.isEmpty() || title.isEmpty()) {
+            *error = tr("A newsgroup and subject are required.");
+            return false;
+        }
+        if (address.isEmpty()) {
+            *error = tr("Configure a From address in Server → Configure → Profiles first.");
+            return false;
+        }
+
+        const QRegularExpression fieldName(QStringLiteral("^[A-Za-z0-9!#$%&'*+\\-.^_`|~]+$"));
+        const QSet<QString> generated = {
+            QStringLiteral("from"), QStringLiteral("newsgroups"), QStringLiteral("subject"), QStringLiteral("date"),
+            QStringLiteral("message-id"), QStringLiteral("references"), QStringLiteral("in-reply-to"),
+            QStringLiteral("followup-to"), QStringLiteral("x-face"), QStringLiteral("user-agent"),
+            QStringLiteral("mime-version"), QStringLiteral("content-type"), QStringLiteral("content-transfer-encoding"),
+            QStringLiteral("path"), QStringLiteral("xref"), QStringLiteral("lines"), QStringLiteral("bytes")
+        };
+        QSet<QString> names;
+        for (int row = 0; row < headers->rowCount(); ++row) {
+            const auto name = headers->item(row, 0) ? headers->item(row, 0)->text().trimmed() : QString();
+            const auto value = headers->item(row, 1) ? headers->item(row, 1)->text() : QString();
+            if (name.isEmpty() && value.isEmpty()) continue;
+            if (!fieldName.match(name).hasMatch()) {
+                *error = tr("Header names must contain only valid ASCII field characters: %1").arg(name);
+                return false;
+            }
+            const auto foldedName = name.toLower();
+            if (generated.contains(foldedName)) {
+                *error = tr("%1 is generated by Scout and cannot be overridden here.").arg(name);
+                return false;
+            }
+            if (names.contains(foldedName)) {
+                *error = tr("The custom header %1 appears more than once.").arg(name);
+                return false;
+            }
+            if (value.contains(QRegularExpression(QStringLiteral("[\\r\\n\\0]")))) {
+                *error = tr("Header values cannot contain line breaks or NUL characters.");
+                return false;
+            }
+            names.insert(foldedName);
+        }
+
+        const auto from = realName.isEmpty() ? address : QStringLiteral("%1 <%2>").arg(realName, address);
+        QString bodyText = body->toPlainText();
+        const auto signature = settings.value(prefix + QStringLiteral("profile/signature")).toString();
+        if (!signature.trimmed().isEmpty()) {
+            if (!bodyText.isEmpty() && !bodyText.endsWith(QLatin1Char('\n'))) bodyText += QLatin1Char('\n');
+            bodyText += QStringLiteral("\n-- \n") + signature;
+        }
+        QStringList lines = bodyText.replace(QStringLiteral("\r\n"), QStringLiteral("\n"))
+            .replace(QLatin1Char('\r'), QLatin1Char('\n')).split(QLatin1Char('\n'));
+        for (auto &line : lines) if (line.startsWith(QLatin1Char('.'))) line.prepend(QLatin1Char('.'));
+
+        QByteArray article;
+        article += "From: " + from.toUtf8() + "\r\n";
+        article += "Newsgroups: " + destination.toUtf8() + "\r\n";
+        article += "Subject: " + title.toUtf8() + "\r\n";
+        article += "Date: " + QDateTime::currentDateTimeUtc().toString(Qt::RFC2822Date).toUtf8() + "\r\n";
+        if (!replyToMessageId.trimmed().isEmpty()) {
+            QStringList references;
+            for (const auto &reference : replyToReferences.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts))
+                if (reference.startsWith(QLatin1Char('<')) && reference.endsWith(QLatin1Char('>'))) references << reference;
+            if (!references.contains(replyToMessageId.trimmed())) references << replyToMessageId.trimmed();
+            article += "References: " + references.join(QLatin1Char(' ')).toUtf8() + "\r\n";
+            article += "In-Reply-To: " + replyToMessageId.trimmed().toUtf8() + "\r\n";
+            article += "Followup-To: " + destination.toUtf8() + "\r\n";
+        }
+        const auto xface = settings.value(prefix + QStringLiteral("profile/xface")).toString().trimmed();
+        if (!xface.isEmpty()) article += "X-Face: " + xface.toUtf8() + "\r\n";
+        article += "User-Agent: Scout\r\n";
+        for (int row = 0; row < headers->rowCount(); ++row) {
+            const auto name = headers->item(row, 0) ? headers->item(row, 0)->text().trimmed() : QString();
+            if (name.isEmpty()) continue;
+            const auto value = headers->item(row, 1) ? headers->item(row, 1)->text() : QString();
+            if (!value.isEmpty()) article += name.toUtf8() + ": " + value.toUtf8() + "\r\n";
+        }
+        article += "\r\n" + lines.join(QStringLiteral("\r\n")).toUtf8() + "\r\n";
+        *result = article;
+        return true;
+    };
+
+    auto *preview = new QPushButton(tr("Preview source…"), &dialog);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel | QDialogButtonBox::Ok, &dialog);
+    buttons->button(QDialogButtonBox::Ok)->setText(tr("Post"));
+    auto *layout = new QVBoxLayout(&dialog);
+    layout->setContentsMargins(14, 14, 14, 14);
+    layout->setSpacing(10);
+    layout->addWidget(details);
+    layout->addWidget(custom);
+    layout->addWidget(message, 1);
+    auto *footer = new QHBoxLayout;
+    footer->addWidget(preview);
+    footer->addStretch(1);
+    footer->addWidget(buttons);
+    layout->addLayout(footer);
+    connect(preview, &QPushButton::clicked, &dialog, [&, this] {
+        QByteArray article;
+        QString error;
+        if (!buildArticle(&article, &error)) {
+            QMessageBox::warning(&dialog, tr("Cannot preview source"), error);
+            return;
+        }
+        QDialog sourceDialog(&dialog);
+        sourceDialog.setWindowTitle(tr("Outgoing article source"));
+        sourceDialog.resize(760, 620);
+        auto *sourceLayout = new QVBoxLayout(&sourceDialog);
+        auto *source = new QPlainTextEdit(&sourceDialog);
+        source->setReadOnly(true);
+        source->setPlainText(QString::fromUtf8(article));
+        source->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+        sourceLayout->addWidget(source);
+        auto *close = new QDialogButtonBox(QDialogButtonBox::Close, &sourceDialog);
+        sourceLayout->addWidget(close);
+        connect(close, &QDialogButtonBox::rejected, &sourceDialog, &QDialog::reject);
+        sourceDialog.exec();
+    });
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, [&, this] {
+        QByteArray article;
+        QString error;
+        if (!buildArticle(&article, &error)) {
+            QMessageBox::warning(&dialog, tr("Cannot post"), error);
+            return;
+        }
+        dialog.accept();
+    });
+    if (dialog.exec() != QDialog::Accepted) return;
+
+    QByteArray article;
+    QString error;
+    if (!buildArticle(&article, &error)) return;
+    settings.beginWriteArray(prefix + QStringLiteral("profile/customHeaders"));
+    int saved = 0;
+    for (int row = 0; row < headers->rowCount(); ++row) {
+        const auto name = headers->item(row, 0) ? headers->item(row, 0)->text().trimmed() : QString();
+        const auto value = headers->item(row, 1) ? headers->item(row, 1)->text() : QString();
+        if (name.isEmpty()) continue;
+        settings.setArrayIndex(saved++);
+        settings.setValue(QStringLiteral("name"), name);
+        settings.setValue(QStringLiteral("value"), value);
+    }
+    settings.endArray();
+    qCInfo(scoutUiLog) << "Posting article with" << saved << "custom headers" << group->text().trimmed();
+    m_activity->setRange(0, 0);
+    setStatus(tr("Posting to %1…").arg(group->text().trimmed()));
+    m_client->post(article);
 }
 
 void MainWindow::replyByEmail()

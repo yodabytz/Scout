@@ -36,7 +36,7 @@ int main(int argc, char **argv)
     app.setWindowIcon(QIcon(QStringLiteral(":/icons/scout-icon.png")));
     QCoreApplication::setOrganizationName(QStringLiteral("Scout"));
     QCoreApplication::setApplicationName(QStringLiteral("Scout"));
-    QCoreApplication::setApplicationVersion(QStringLiteral("0.1.2"));
+    QCoreApplication::setApplicationVersion(QStringLiteral("0.1.3"));
     const auto logDir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
     QDir().mkpath(logDir);
     scoutLogFile = new QFile(logDir + QStringLiteral("/scout.log"), &app);
