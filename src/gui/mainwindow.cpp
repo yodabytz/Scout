@@ -1730,7 +1730,18 @@ void MainWindow::customizeTheme()
         settings.setValue(QStringLiteral("appearance/themes/%1/quoteFontFamily").arg(name), object.value(QStringLiteral("quoteFontFamily")).toString());
         settings.setValue(QStringLiteral("appearance/themes/%1/fontSize").arg(name), object.value(QStringLiteral("fontSize")).toInt(12));
         settings.setValue(QStringLiteral("appearance/themes/%1/quoteFontSize").arg(name), object.value(QStringLiteral("quoteFontSize")).toInt(12));
-        settings.setValue(QStringLiteral("appearance/themeNames"), themeNames); settings.sync(); theme->setCurrentText(name); loadTheme();
+        settings.setValue(QStringLiteral("appearance/themeNames"), themeNames);
+        settings.setValue(QStringLiteral("appearance/themeName"), name);
+        settings.sync();
+        theme->setCurrentText(name);
+        loadTheme();
+        // Installing a theme is an active operation.  Apply it to the live
+        // window immediately instead of waiting for the dialog to close or
+        // for the next process launch.  This is especially important on
+        // Windows, where the native palette otherwise remains cached by the
+        // widgets until a restart.
+        applyTheme(settings.value(QStringLiteral("appearance/darkMode"), false).toBool());
+        renderArticle();
     });
     connect(exportTheme, &QPushButton::clicked, &dialog, [&, theme, font, quoteFont, fontSize, quoteFontSize] {
         const auto name = theme->currentText();
