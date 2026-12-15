@@ -39,6 +39,20 @@ bool Database::open(const QString &path, QString *error)
             return false;
         }
     }
+    bool hasRawHeaders = false;
+    if (query.exec(QStringLiteral("PRAGMA table_info(articles)"))) {
+        while (query.next()) {
+            if (query.value(1).toString() == QStringLiteral("raw_headers")) {
+                hasRawHeaders = true;
+                break;
+            }
+        }
+    }
+    if (!hasRawHeaders && !query.exec(QStringLiteral("ALTER TABLE articles ADD COLUMN raw_headers TEXT"))) {
+        qCWarning(scoutDatabaseLog) << "Adding raw header cache column failed" << query.lastError().text();
+        if (error) *error = query.lastError().text();
+        return false;
+    }
     return true;
 }
 
@@ -126,6 +140,28 @@ bool Database::saveBody(const QString &messageId, const QByteArray &body)
     const bool ok = query.exec();
     if (!ok) qCWarning(scoutDatabaseLog) << "Saving body failed" << query.lastError().text();
     return ok;
+}
+
+bool Database::saveRawHeaders(const QString &group, qint64 number, const QStringList &headers)
+{
+    QSqlQuery query(m_db);
+    query.prepare(QStringLiteral("UPDATE articles SET raw_headers=? WHERE group_name=? AND number=?"));
+    query.addBindValue(headers.join(QStringLiteral("\n")));
+    query.addBindValue(group);
+    query.addBindValue(number);
+    const bool ok = query.exec();
+    if (!ok) qCWarning(scoutDatabaseLog) << "Saving raw headers failed" << group << number << query.lastError().text();
+    return ok;
+}
+
+QStringList Database::rawHeaders(const QString &group, qint64 number) const
+{
+    QSqlQuery query(m_db);
+    query.prepare(QStringLiteral("SELECT raw_headers FROM articles WHERE group_name=? AND number=?"));
+    query.addBindValue(group);
+    query.addBindValue(number);
+    if (!query.exec() || !query.next()) return {};
+    return query.value(0).toString().split(QLatin1Char('\n'), Qt::SkipEmptyParts);
 }
 
 QVector<ArticleHeader> Database::headers(const QString &group) const

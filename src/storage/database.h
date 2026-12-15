@@ -20,6 +20,8 @@ public:
     bool markGroupRead(const QString &group);
     bool markArticleRead(const QString &group, qint64 number, bool read = true);
     bool saveBody(const QString &messageId, const QByteArray &body);
+    bool saveRawHeaders(const QString &group, qint64 number, const QStringList &headers);
+    QStringList rawHeaders(const QString &group, qint64 number) const;
     QVector<ArticleHeader> headers(const QString &group) const;
     int unreadCount(const QString &group) const;
     QByteArray body(const QString &messageId) const;

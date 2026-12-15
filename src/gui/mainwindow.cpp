@@ -1309,7 +1309,16 @@ void MainWindow::selectArticle(QTreeWidgetItem *item, int column)
     m_pendingArticleRow = row;
     const auto &header = m_currentHeaders.at(row);
     const auto cached = m_database->body(header.messageId);
-    if (!cached.isEmpty()) { m_currentArticle = {}; m_currentArticle.header = header; m_currentArticle.body = cached; renderArticle(); markArticleRead(row); return; }
+    if (!cached.isEmpty()) {
+        m_currentArticle = {};
+        m_currentArticle.header = header;
+        m_currentArticle.rawHeaders = m_database->rawHeaders(databaseGroup(m_currentGroup), header.number);
+        m_currentArticle.header.fields = normalizedArticleFields(m_currentArticle.rawHeaders);
+        m_currentArticle.body = cached;
+        renderArticle();
+        markArticleRead(row);
+        return;
+    }
     setStatus(tr("Retrieving article %1…").arg(header.number)); m_client->getArticle(m_currentGroup, header.number);
 }
 
@@ -1406,6 +1415,7 @@ void MainWindow::handleArticle(const Article &article)
     }
     m_currentArticle = loaded; renderArticle();
     if (!loaded.header.messageId.isEmpty()) m_database->saveBody(loaded.header.messageId, loaded.body);
+    if (loaded.header.number > 0) m_database->saveRawHeaders(databaseGroup(m_currentGroup), loaded.header.number, loaded.rawHeaders);
     if (m_pendingArticleRow >= 0) markArticleRead(m_pendingArticleRow);
     setStatus(tr("Article loaded."));
     m_activity->setRange(0, 1); m_activity->setValue(1);
