@@ -1616,11 +1616,19 @@ void MainWindow::applyTheme(bool dark)
         m_groups->setPalette(qApp->palette());
     }
     setStyleSheet(style);
+    // Existing item brushes and native view palettes can otherwise remain
+    // visually stale until the next process launch, most noticeably on the
+    // macOS Qt style. Repaint every already-created view after changing a
+    // theme, regardless of whether a group is currently selected.
+    for (int row = 0; row < m_groups->topLevelItemCount(); ++row)
+        updateGroupSubscriptionUi(m_groups->topLevelItem(row));
     if (!m_currentGroup.isEmpty()) handleHeaders(m_currentGroup, m_currentHeaders);
-    else {
-        for (int row = 0; row < m_groups->topLevelItemCount(); ++row) updateGroupSubscriptionUi(m_groups->topLevelItem(row));
-        renderArticle();
-    }
+    else renderArticle();
+    m_groups->viewport()->update();
+    m_articles->viewport()->update();
+    m_reader->viewport()->update();
+    statusBar()->update();
+    qApp->processEvents(QEventLoop::ExcludeUserInputEvents);
 }
 
 void MainWindow::customizeTheme()
