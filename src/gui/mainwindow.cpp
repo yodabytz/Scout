@@ -301,6 +301,7 @@ public:
     void paint(QPainter *painter, const QStyleOptionViewItem &option, const QModelIndex &index) const override
     {
         if (!index.isValid()) return;
+        QStyleOptionViewItem themedOption(option);
         const QSettings stripeSettings;
         const QString stripeThemeName = stripeSettings.value(QStringLiteral("appearance/themeName"), QStringLiteral("Default")).toString();
         if (stripeThemeName != QStringLiteral("Default") && !(option.state & QStyle::State_Selected)) {
@@ -313,15 +314,18 @@ public:
             };
             const QColor body = color(QStringLiteral("bodyBackground"), dark ? QColor(QStringLiteral("#252b32")) : QColor(Qt::white));
             const QColor alternate = color(QStringLiteral("alternateBackground"), body.darker(dark ? 112 : 106));
-            painter->fillRect(option.rect, (index.data(Qt::UserRole + 11).toInt() % 2) == 0 ? alternate : body);
+            const QColor rowColor = (index.data(Qt::UserRole + 11).toInt() % 2) == 0 ? alternate : body;
+            themedOption.backgroundBrush = rowColor;
+            themedOption.palette.setBrush(QPalette::Base, rowColor);
+            themedOption.palette.setBrush(QPalette::AlternateBase, rowColor);
         }
         if (index.column() != 0) {
-            QStyledItemDelegate::paint(painter, option, index);
+            QStyledItemDelegate::paint(painter, themedOption, index);
             return;
         }
         const int depth = index.data(Qt::UserRole + 2).toInt();
         const int indentation = m_tree->indentation();
-        QStyleOptionViewItem contentOption(option);
+        QStyleOptionViewItem contentOption(themedOption);
         QStyledItemDelegate::paint(painter, contentOption, index);
         if (depth <= 0) return;
         const QRect textRect = QApplication::style()->subElementRect(QStyle::SE_ItemViewItemText, &contentOption, m_tree);
