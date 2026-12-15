@@ -8,7 +8,7 @@ license=('custom')
 depends=('qt6-base' 'sqlite')
 makedepends=('cmake' 'ninja')
 source=("scout-${pkgver}.tar.gz")
-sha256sums=('fd21de3751608c23ffcc4e17b09b51b302469fccd92ba6be284d03f774a8c109')
+sha256sums=('ef1001866174ebd53d429521ac3cb88043e7a8b787d4972f0fc2017875818d3b')
 
 build() {
     cmake -S "${srcdir}/scout-${pkgver}" -B build -G Ninja \
