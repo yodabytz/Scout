@@ -1464,6 +1464,20 @@ void MainWindow::renderArticle()
     QStringList headerLines;
     if (m_showAllHeaders && !m_currentArticle.rawHeaders.isEmpty()) {
         headerLines = m_currentArticle.rawHeaders;
+    } else if (m_showAllHeaders && !m_currentArticle.header.fields.isEmpty()) {
+        // Cached bodies do not retain the original raw header block. Use the
+        // normalized complete field map so the Headers toggle still expands
+        // instead of appearing to do nothing after a restart.
+        for (auto it = m_currentArticle.header.fields.cbegin(); it != m_currentArticle.header.fields.cend(); ++it)
+            headerLines << it.key() + QStringLiteral(": ") + it.value();
+    } else if (m_showAllHeaders && !m_currentArticle.header.subject.isEmpty()) {
+        headerLines << QStringLiteral("Subject: ") + m_currentArticle.header.subject;
+        headerLines << QStringLiteral("From: ") + m_currentArticle.header.author;
+        headerLines << QStringLiteral("Date: ") + m_currentArticle.header.date.toString(Qt::RFC2822Date);
+        headerLines << QStringLiteral("Message-ID: ") + m_currentArticle.header.messageId;
+        headerLines << QStringLiteral("References: ") + m_currentArticle.header.references;
+        headerLines << QStringLiteral("Bytes: ") + QString::number(m_currentArticle.header.bytes);
+        headerLines << QStringLiteral("Lines: ") + QString::number(m_currentArticle.header.lines);
     } else if (!m_currentArticle.header.subject.isEmpty()) {
         headerLines << QStringLiteral("Subject: ") + m_currentArticle.header.subject;
         headerLines << QStringLiteral("From: ") + m_currentArticle.header.author;
