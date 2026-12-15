@@ -1600,14 +1600,15 @@ void MainWindow::applyTheme(bool dark)
         // it from that theme's own surface; never borrow another theme's
         // accent or alternate color.
         const QString alternate = themeColor(QStringLiteral("alternateBackground"), QColor(background).darker(dark ? 112 : 106).name());
+        const QString selectionText = themeColor(QStringLiteral("selectionText"), foreground);
         QPalette themedPalette = qApp->palette();
         themedPalette.setColor(QPalette::Base, QColor(background));
         themedPalette.setColor(QPalette::AlternateBase, QColor(alternate));
         themedPalette.setColor(QPalette::Text, QColor(foreground));
         themedPalette.setColor(QPalette::WindowText, QColor(foreground));
+        themedPalette.setColor(QPalette::HighlightedText, QColor(selectionText));
         m_articles->setPalette(themedPalette);
         m_groups->setPalette(themedPalette);
-        const QString selectionText = themeColor(QStringLiteral("selectionText"), foreground);
         style += QStringLiteral(" QMainWindow, QToolBar, QMenuBar { background:%1; color:%2; } QMenuBar::item, QMenu, QMenu::item { color:%2; } QMenu { background:%1; border:1px solid %4; } QMenu::item:selected { background:%3; color:%6; } QToolButton, QHeaderView::section, QLabel#articleMeta { color:%2; } QTreeWidget, QTreeWidget::item, QTableWidget, QTableWidget::item { background:%1; color:%2; } QTreeWidget::item:alternate, QTableWidget::item:alternate { background:%5; } QTreeWidget::item:selected, QTableWidget::item:selected { background:%3; color:%6; } QComboBox, QComboBox QAbstractItemView, QTextBrowser, QTextEdit, QLineEdit { background:%1; color:%2; selection-background-color:%3; selection-color:%6; } QHeaderView::section { background:%1; border-color:%4; } QWidget#articleHeader { background:%1; border-color:%4; } QStatusBar, QStatusBar QLabel { background:%1; color:%2; } QSplitter::handle { background:%4; }").arg(background, foreground, accent, border, alternate, selectionText);
     } else {
         // Do not retain a custom view palette after returning to Default.
