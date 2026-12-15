@@ -1624,7 +1624,11 @@ void MainWindow::applyTheme(bool dark)
     // theme, regardless of whether a group is currently selected.
     for (int row = 0; row < m_groups->topLevelItemCount(); ++row)
         updateGroupSubscriptionUi(m_groups->topLevelItem(row));
-    if (!m_currentGroup.isEmpty()) handleHeaders(m_currentGroup, m_currentHeaders);
+    // Theme changes are strictly visual. An empty current-header list must
+    // not be passed through handleHeaders(), because that routine correctly
+    // treats an empty server response as a retrieval decision and may start
+    // an NNTP request. Repaint the existing UI only.
+    if (!m_currentGroup.isEmpty() && !m_currentHeaders.isEmpty()) handleHeaders(m_currentGroup, m_currentHeaders);
     else renderArticle();
     m_groups->viewport()->update();
     m_articles->viewport()->update();
@@ -1787,7 +1791,7 @@ void MainWindow::customizeTheme()
         for (int i = 0; i < names.size(); ++i) settings.setValue(QStringLiteral("appearance/themes/%1/%2/%3").arg(selectedTheme, mode, names.at(i)), buttons.at(i)->property("themeColor"));
     }
     settings.sync(); applyTheme(settings.value(QStringLiteral("appearance/darkMode"), false).toBool()); renderArticle();
-    if (!m_currentGroup.isEmpty()) handleHeaders(m_currentGroup, m_currentHeaders);
+    if (!m_currentGroup.isEmpty() && !m_currentHeaders.isEmpty()) handleHeaders(m_currentGroup, m_currentHeaders);
 }
 
 void MainWindow::loadScoreRules()
