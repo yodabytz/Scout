@@ -23,7 +23,7 @@ The first working slice provides a Qt Widgets three-pane reader, SQLite persiste
 
 Scout themes are portable JSON files with the `.scout-theme.json` extension.
 Install one from **View → Customize Theme → Install Theme…**. The included
-`themes/Agent-95.scout-theme.json`, `themes/Ember.scout-theme.json`, and
+`themes/Agent-95.scout-theme.json`, `themes/Agent-99.scout-theme.json`, `themes/Ember.scout-theme.json`, and
 `themes/Tokyo-Night-Moon.scout-theme.json` are examples. A theme contains light
 and dark palettes for body, headers, quotes, borders, selected text, and
 alternating article rows, plus reading fonts and sizes.
