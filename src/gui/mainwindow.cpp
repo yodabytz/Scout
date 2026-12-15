@@ -1101,15 +1101,20 @@ void MainWindow::handleHeaders(const QString &group, const QVector<ArticleHeader
         item->setData(0, Qt::UserRole + 1, replies);
         const QString activeTheme = QSettings().value(QStringLiteral("appearance/themeName"), QStringLiteral("Default")).toString();
         const bool darkMode = QSettings().value(QStringLiteral("appearance/darkMode"), false).toBool();
+        const auto backgroundValue = QSettings().value(QStringLiteral("appearance/themes/%1/%2/bodyBackground").arg(activeTheme, darkMode ? QStringLiteral("dark") : QStringLiteral("light")));
+        QColor bodyColor = backgroundValue.canConvert<QColor>() ? backgroundValue.value<QColor>() : QColor(backgroundValue.toString());
         const auto alternateValue = QSettings().value(QStringLiteral("appearance/themes/%1/%2/alternateBackground").arg(activeTheme, darkMode ? QStringLiteral("dark") : QStringLiteral("light")));
         QColor alternateColor = alternateValue.canConvert<QColor>() ? alternateValue.value<QColor>() : QColor(alternateValue.toString());
+        if (!bodyColor.isValid() && activeTheme != QStringLiteral("Default")) bodyColor = darkMode ? QColor(QStringLiteral("#252b32")) : QColor(Qt::white);
         if (!alternateColor.isValid() && activeTheme != QStringLiteral("Default")) {
-            const auto backgroundValue = QSettings().value(QStringLiteral("appearance/themes/%1/%2/bodyBackground").arg(activeTheme, darkMode ? QStringLiteral("dark") : QStringLiteral("light")));
-            const QColor background = backgroundValue.canConvert<QColor>() ? backgroundValue.value<QColor>() : QColor(backgroundValue.toString());
-            if (background.isValid()) alternateColor = background.darker(darkMode ? 112 : 106);
+            if (bodyColor.isValid()) alternateColor = bodyColor.darker(darkMode ? 112 : 106);
         }
-        if (activeTheme != QStringLiteral("Default") && alternateColor.isValid() && (renderedRows % 2) == 0) {
-            for (int column = 0; column < m_articles->columnCount(); ++column) item->setBackground(column, alternateColor);
+        if (activeTheme != QStringLiteral("Default") && bodyColor.isValid() && alternateColor.isValid()) {
+            // Paint both stripes explicitly. Qt's macOS style can cache the
+            // alternateBase brush across a live stylesheet change, leaving
+            // half the rows in the previous theme until restart.
+            const QColor rowColor = (renderedRows % 2) == 0 ? alternateColor : bodyColor;
+            for (int column = 0; column < m_articles->columnCount(); ++column) item->setBackground(column, rowColor);
         }
         item->setText(2, QString::number(evaluateArticleRules(a, group, a.fields, {}, m_scoreRules).score)); item->setText(3, a.author); item->setText(4, QString::number(a.lines)); item->setText(5, a.date.toString(QStringLiteral("yy/MM/dd HH:mm")));
         item->setTextAlignment(1, Qt::AlignCenter); item->setTextAlignment(2, Qt::AlignRight | Qt::AlignVCenter); item->setTextAlignment(4, Qt::AlignRight | Qt::AlignVCenter);
