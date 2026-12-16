@@ -295,10 +295,10 @@ protected:
                 return color.isValid() ? color : fallback;
             };
             const QColor body = themeName == QStringLiteral("Default")
-                ? option.palette.color(QPalette::Base)
+                ? (dark ? QColor(QStringLiteral("#252b32")) : QColor(Qt::white))
                 : themeColor(QStringLiteral("bodyBackground"), dark ? QColor(QStringLiteral("#252b32")) : QColor(Qt::white));
             const QColor alternate = themeName == QStringLiteral("Default")
-                ? option.palette.color(QPalette::AlternateBase)
+                ? (dark ? QColor(QStringLiteral("#2b323a")) : QColor(QStringLiteral("#f5f7fa")))
                 : themeColor(QStringLiteral("alternateBackground"), body.darker(dark ? 112 : 106));
             const auto *item = itemFromIndex(index);
             const int stripe = item ? item->data(0, Qt::UserRole + 11).toInt() : index.row();
@@ -355,10 +355,10 @@ public:
                 return parsed.isValid() ? parsed : fallback;
             };
             const QColor body = stripeThemeName == QStringLiteral("Default")
-                ? option.palette.color(QPalette::Base)
+                ? (dark ? QColor(QStringLiteral("#252b32")) : QColor(Qt::white))
                 : color(QStringLiteral("bodyBackground"), dark ? QColor(QStringLiteral("#252b32")) : QColor(Qt::white));
             const QColor alternate = stripeThemeName == QStringLiteral("Default")
-                ? option.palette.color(QPalette::AlternateBase)
+                ? (dark ? QColor(QStringLiteral("#2b323a")) : QColor(QStringLiteral("#f5f7fa")))
                 : color(QStringLiteral("alternateBackground"), body.darker(dark ? 112 : 106));
             const auto *item = m_tree->itemFromIndex(index);
             const int stripe = item ? item->data(0, Qt::UserRole + 11).toInt() : index.row();
@@ -1814,6 +1814,9 @@ void MainWindow::applyTheme(bool dark)
         m_articles->setPalette(palette);
         m_groups->setPalette(palette);
         m_reader->setPalette(palette);
+        m_articles->viewport()->setPalette(palette);
+        m_groups->viewport()->setPalette(palette);
+        m_reader->viewport()->setPalette(palette);
     }
     setStyleSheet(style);
     // Existing item brushes and native view palettes can otherwise remain
