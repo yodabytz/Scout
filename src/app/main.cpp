@@ -1,4 +1,5 @@
 #include "gui/mainwindow.h"
+#include "scout_version.h"
 
 #include <QApplication>
 #include <QDateTime>
@@ -37,7 +38,7 @@ int main(int argc, char **argv)
     app.setWindowIcon(QIcon(QStringLiteral(":/icons/scout-icon.png")));
     QCoreApplication::setOrganizationName(QStringLiteral("Scout"));
     QCoreApplication::setApplicationName(QStringLiteral("Scout"));
-    QCoreApplication::setApplicationVersion(QStringLiteral("0.1.3"));
+    QCoreApplication::setApplicationVersion(QStringLiteral(SCOUT_VERSION_STRING));
     const auto logDir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
     QDir().mkpath(logDir);
     scoutLogFile = new QFile(logDir + QStringLiteral("/scout.log"), &app);
