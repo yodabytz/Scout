@@ -32,6 +32,9 @@ private slots:
         for (const auto &line : result.split(QLatin1Char('\n'))) QVERIFY(line.size() <= 20);
         QVERIFY(!result.contains(QStringLiteral("on\ne")));
         QCOMPARE(wrapTextAtColumns(QStringLiteral("https://example.invalid/a/very-long-unbroken-url"), 20), QStringLiteral("https://example.invalid/a/very-long-unbroken-url"));
+        const auto utf8 = wrapTextAtColumns(QString::fromUtf8("one 😀 two 😀 three 😀 four"), 12);
+        for (const auto &line : utf8.split(QLatin1Char('\n'))) QVERIFY(line.toUtf8().size() <= 12 || !line.contains(QLatin1Char(' ')));
+        QVERIFY(!utf8.contains(QStringLiteral("\xFFFD")));
     }
 };
 

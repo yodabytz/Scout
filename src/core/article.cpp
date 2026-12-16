@@ -77,9 +77,11 @@ QString wrapTextAtColumns(const QString &text, int columns)
             output.append(line);
             continue;
         }
-        while (line.size() > columns) {
-            int cut = qMin(columns, line.size() - 1);
-            while (cut > 0 && !line.at(cut).isSpace()) --cut;
+        while (line.toUtf8().size() > columns) {
+            int cut = line.size();
+            while (cut > 0 && line.left(cut).toUtf8().size() > columns) --cut;
+            if (cut > 0 && line.at(cut - 1).isLowSurrogate()) --cut;
+            while (cut > 0 && !line.at(cut - 1).isSpace()) --cut;
             // A single URL, identifier, or other unbroken token is kept
             // intact. Splitting it would corrupt the transmitted content.
             if (cut == 0) break;
