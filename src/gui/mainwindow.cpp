@@ -2453,6 +2453,45 @@ void MainWindow::composePost(const QString &initialGroup, const QString &initial
     body->setLineWrapMode(QTextEdit::FixedColumnWidth);
     body->setLineWrapColumnOrWidth(72);
 
+    QSettings settings;
+    const auto profile = settings.value(QStringLiteral("activeProfile"), QStringLiteral("Default")).toString();
+    const auto prefix = QStringLiteral("profiles/%1/").arg(profile);
+
+    // Keep one recoverable draft for this posting context. The timer writes
+    // only to QSettings, so a crash or power loss cannot discard the editor.
+    const auto draftHash = QCryptographicHash::hash(
+        (profile + QLatin1Char('\n') + initialGroup + QLatin1Char('\n')
+         + initialSubject + QLatin1Char('\n') + replyToMessageId).toUtf8(),
+        QCryptographicHash::Sha256).toHex();
+    const auto draftPrefix = QStringLiteral("drafts/%1/").arg(QString::fromLatin1(draftHash));
+    QSettings draftSettings;
+    const bool hasDraft = draftSettings.value(draftPrefix + QStringLiteral("hasContent"), false).toBool();
+    if (hasDraft) {
+        group->setText(draftSettings.value(draftPrefix + QStringLiteral("group"), initialGroup).toString());
+        subject->setText(draftSettings.value(draftPrefix + QStringLiteral("subject"), initialSubject).toString());
+        body->setPlainText(draftSettings.value(draftPrefix + QStringLiteral("body"), initialBody).toString());
+        dialog.setWindowTitle(tr("Compose Usenet Post — Recovered Draft"));
+    }
+    auto saveDraft = [&, draftPrefix] {
+        const bool hasContent = !group->text().trimmed().isEmpty()
+            || !subject->text().trimmed().isEmpty()
+            || !body->toPlainText().isEmpty();
+        if (!hasContent) return;
+        QSettings settings;
+        settings.setValue(draftPrefix + QStringLiteral("hasContent"), true);
+        settings.setValue(draftPrefix + QStringLiteral("group"), group->text());
+        settings.setValue(draftPrefix + QStringLiteral("subject"), subject->text());
+        settings.setValue(draftPrefix + QStringLiteral("body"), body->toPlainText());
+        settings.setValue(draftPrefix + QStringLiteral("replyTo"), replyToMessageId);
+        settings.setValue(draftPrefix + QStringLiteral("updated"), QDateTime::currentDateTimeUtc());
+        settings.sync();
+    };
+    auto clearDraft = [draftPrefix] {
+        QSettings settings;
+        settings.remove(draftPrefix);
+        settings.sync();
+    };
+
     auto markdownToHtml = [](QString text) {
         text = text.toHtmlEscaped();
         text.replace(QRegularExpression(QStringLiteral("^### (.*)$"), QRegularExpression::MultilineOption), QStringLiteral("<h3>\\1</h3>"));
@@ -2466,9 +2505,6 @@ void MainWindow::composePost(const QString &initialGroup, const QString &initial
         return QStringLiteral("<html><body style=\"font-family: sans-serif; line-height:1.35;\">%1</body></html>").arg(text);
     };
 
-    QSettings settings;
-    const auto profile = settings.value(QStringLiteral("activeProfile"), QStringLiteral("Default")).toString();
-    const auto prefix = QStringLiteral("profiles/%1/").arg(profile);
     const auto identity = settings.value(prefix + QStringLiteral("profile/realName")).toString().trimmed()
         + QStringLiteral(" <") + settings.value(prefix + QStringLiteral("profile/from")).toString().trimmed() + QStringLiteral(">");
 
@@ -2508,6 +2544,14 @@ void MainWindow::composePost(const QString &initialGroup, const QString &initial
     connect(body, &QTextEdit::textChanged, &dialog, [body, markdownPreview, markdownToHtml] {
         markdownPreview->setHtml(markdownToHtml(body->toPlainText()));
     });
+    auto *draftTimer = new QTimer(&dialog);
+    draftTimer->setSingleShot(true);
+    draftTimer->setInterval(750);
+    connect(draftTimer, &QTimer::timeout, &dialog, saveDraft);
+    auto scheduleDraftSave = [draftTimer] { draftTimer->start(); };
+    connect(group, &QLineEdit::textChanged, &dialog, scheduleDraftSave);
+    connect(subject, &QLineEdit::textChanged, &dialog, scheduleDraftSave);
+    connect(body, &QTextEdit::textChanged, &dialog, scheduleDraftSave);
     connect(previewAction, &QAction::triggered, &dialog, [editorTabs] { editorTabs->setCurrentIndex(1); });
     connect(spellAction, &QAction::triggered, &dialog, [body, &dialog] {
         QSettings spellSettings;
@@ -2769,7 +2813,10 @@ void MainWindow::composePost(const QString &initialGroup, const QString &initial
         connect(close, &QDialogButtonBox::rejected, &sourceDialog, &QDialog::reject);
         sourceDialog.exec();
     });
-    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, [&, saveDraft] {
+        saveDraft();
+        dialog.reject();
+    });
     connect(buttons, &QDialogButtonBox::accepted, &dialog, [&, this] {
         QByteArray article;
         QString error;
@@ -2777,6 +2824,7 @@ void MainWindow::composePost(const QString &initialGroup, const QString &initial
             QMessageBox::warning(&dialog, tr("Cannot post"), error);
             return;
         }
+        clearDraft();
         dialog.accept();
     });
     if (dialog.exec() != QDialog::Accepted) return;

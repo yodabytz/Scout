@@ -20,8 +20,6 @@
 #include <QHeaderView>
 #include <QTableWidget>
 #include <QFileDialog>
-#include <QDesktopServices>
-#include <QUrl>
 
 SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent)
 {
@@ -93,13 +91,9 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent)
     auto *browseDictionary = new QPushButton(tr("Choose dictionary…"), writingPage);
     auto *dictionaryRow = new QHBoxLayout; dictionaryRow->addWidget(m_dictionaryPath, 1); dictionaryRow->addWidget(browseDictionary);
     writingLayout->addWidget(m_spellCheckEnabled); writingLayout->addWidget(new QLabel(tr("Dictionary:"), writingPage)); writingLayout->addLayout(dictionaryRow);
-    writingLayout->addWidget(new QLabel(tr("Scout checks locally and never uploads draft text for spellchecking. Grammarly’s former Text Editor SDK is discontinued; if the Grammarly desktop app supports Scout through accessibility, it can run alongside Scout."), writingPage));
-    auto *grammarlyStatus = new QGroupBox(tr("Grammarly"), writingPage); auto *grammarlyLayout = new QVBoxLayout(grammarlyStatus);
-    grammarlyLayout->addWidget(new QLabel(tr("Embedded Grammarly login is not available. The official inline SDK was discontinued. Use the Grammarly desktop app separately, or contact Grammarly/Superhuman for approved developer access."), grammarlyStatus));
-    auto *openGrammarly = new QPushButton(tr("Open Grammarly website"), grammarlyStatus); grammarlyLayout->addWidget(openGrammarly);
-    connect(openGrammarly, &QPushButton::clicked, this, [] { QDesktopServices::openUrl(QUrl(QStringLiteral("https://www.grammarly.com/"))); });
+    writingLayout->addWidget(new QLabel(tr("Scout checks locally and never uploads draft text for spellchecking."), writingPage));
     connect(browseDictionary, &QPushButton::clicked, this, [this] { const auto path = QFileDialog::getOpenFileName(this, tr("Choose Hunspell dictionary"), {}, tr("Dictionary files (*.dic);;All files (*)")); if (!path.isEmpty()) m_dictionaryPath->setText(path); });
-    writingLayout->addWidget(grammarlyStatus); writingLayout->addStretch();
+    writingLayout->addStretch();
     auto *advancedPage = new QWidget(this); auto *advancedLayout = new QVBoxLayout(advancedPage); advancedLayout->addWidget(new QLabel(tr("Advanced"), advancedPage)); advancedLayout->addWidget(new QLabel(tr("Connection diagnostics are available from Help → Open Log Folder."), advancedPage)); advancedLayout->addStretch();
 
     m_sections = new QListWidget(this); m_sections->addItems({tr("Servers"), tr("Profiles"), tr("Reading"), tr("Look & Feel"), tr("Posting"), tr("Writing"), tr("Advanced")}); m_sections->setFixedWidth(125); m_sections->setCurrentRow(0);
