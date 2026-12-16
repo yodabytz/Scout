@@ -1719,8 +1719,18 @@ void MainWindow::applyTheme(bool dark)
     style += dark
         ? QStringLiteral(" QMenuBar { background: #20252b; color: #e7edf3; min-height: 30px; } QMenuBar::item { background: transparent; color: #e7edf3; padding: 6px 10px; } QMenuBar::item:selected { background: #3a444e; } QMenu { background: #252b32; color: #e7edf3; border: 1px solid #3a444e; } QMenu::item { background: transparent; color: #e7edf3; padding: 5px 24px 5px 10px; } QMenu::item:selected { background: #315d86; color: #ffffff; } QToolButton { color: #e7edf3; } QComboBox, QComboBox QAbstractItemView { background: #303841; color: #e7edf3; selection-background-color: #315d86; selection-color: #ffffff; } QTextBrowser, QTextEdit, QLineEdit { background: #252b32; color: #e7edf3; selection-background-color: #315d86; selection-color: #ffffff; }")
         : QStringLiteral(" QMenuBar { background: #f2f4f7; color: #23313d; min-height: 30px; } QMenuBar::item { color: #23313d; padding: 6px 10px; } QMenuBar::item:selected { background: #d7dee6; } QMenu { background: #ffffff; color: #23313d; border: 1px solid #d7dee6; } QMenu::item { color: #23313d; padding: 5px 24px 5px 10px; } QMenu::item:selected { background: #cfe3f7; color: #17232e; } QToolButton { color: #23313d; } QComboBox, QComboBox QAbstractItemView { background: #ffffff; color: #23313d; selection-background-color: #cfe3f7; selection-color: #17232e; } QTextBrowser, QTextEdit, QLineEdit { background: #ffffff; color: #23313d; selection-background-color: #cfe3f7; selection-color: #17232e; }");
-    const QSettings themeSettings;
+    QSettings themeSettings;
     const QString themeName = themeSettings.value(QStringLiteral("appearance/themeName"), QStringLiteral("Default")).toString();
+    // Older Tokyo Night Moon imports predate the finalized stripe palette and
+    // can retain a green-gray alternate row in QSettings. Migrate that one
+    // built-in palette once; user-created themes are never touched.
+    if (themeName == QStringLiteral("Tokyo Night Moon")
+        && themeSettings.value(QStringLiteral("appearance/themes/Tokyo Night Moon/paletteVersion"), 0).toInt() < 2) {
+        themeSettings.setValue(QStringLiteral("appearance/themes/Tokyo Night Moon/dark/alternateBackground"), QColor(QStringLiteral("#1b1d2b")));
+        themeSettings.setValue(QStringLiteral("appearance/themes/Tokyo Night Moon/light/alternateBackground"), QColor(QStringLiteral("#edf0f7")));
+        themeSettings.setValue(QStringLiteral("appearance/themes/Tokyo Night Moon/paletteVersion"), 2);
+        themeSettings.sync();
+    }
     if (themeName != QStringLiteral("Default")) {
         const QString mode = dark ? QStringLiteral("dark") : QStringLiteral("light");
         auto themeColor = [&](const QString &name, const QString &fallback) {
