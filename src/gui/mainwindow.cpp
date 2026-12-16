@@ -1728,10 +1728,14 @@ void MainWindow::applyTheme(bool dark)
     // can retain a green-gray alternate row in QSettings. Migrate that one
     // built-in palette once; user-created themes are never touched.
     if (themeName == QStringLiteral("Tokyo Night Moon")
-        && themeSettings.value(QStringLiteral("appearance/themes/Tokyo Night Moon/paletteVersion"), 0).toInt() < 2) {
-        themeSettings.setValue(QStringLiteral("appearance/themes/Tokyo Night Moon/dark/alternateBackground"), QColor(QStringLiteral("#1b1d2b")));
-        themeSettings.setValue(QStringLiteral("appearance/themes/Tokyo Night Moon/light/alternateBackground"), QColor(QStringLiteral("#edf0f7")));
-        themeSettings.setValue(QStringLiteral("appearance/themes/Tokyo Night Moon/paletteVersion"), 2);
+        && themeSettings.value(QStringLiteral("appearance/themes/Tokyo Night Moon/paletteVersion"), 0).toInt() < 3) {
+        const auto setTokyo = [&](const QString &mode, const QStringList &values) {
+            const QStringList keys{QStringLiteral("bodyText"), QStringLiteral("bodyBackground"), QStringLiteral("alternateBackground"), QStringLiteral("headerText"), QStringLiteral("headerLabel"), QStringLiteral("headerValue"), QStringLiteral("headerEmail"), QStringLiteral("quote1"), QStringLiteral("quote2"), QStringLiteral("quote3"), QStringLiteral("quote4"), QStringLiteral("border"), QStringLiteral("selectionText"), QStringLiteral("chromeBackground"), QStringLiteral("chromeText"), QStringLiteral("chromeAccent"), QStringLiteral("chromeBorder")};
+            for (int i = 0; i < keys.size(); ++i) themeSettings.setValue(QStringLiteral("appearance/themes/Tokyo Night Moon/%1/%2").arg(mode, keys.at(i)), QColor(values.at(i)));
+        };
+        setTokyo(QStringLiteral("dark"), {QStringLiteral("#c8d3f5"), QStringLiteral("#222436"), QStringLiteral("#1b1d2b"), QStringLiteral("#82aaff"), QStringLiteral("#828bb8"), QStringLiteral("#c8d3f5"), QStringLiteral("#86e1fc"), QStringLiteral("#82aaff"), QStringLiteral("#c3e88d"), QStringLiteral("#c099ff"), QStringLiteral("#ffc777"), QStringLiteral("#444a73"), QStringLiteral("#ffffff"), QStringLiteral("#1b1d2b"), QStringLiteral("#c8d3f5"), QStringLiteral("#444a73"), QStringLiteral("#444a73")});
+        setTokyo(QStringLiteral("light"), {QStringLiteral("#2f3545"), QStringLiteral("#f7f8fc"), QStringLiteral("#edf0f7"), QStringLiteral("#34548a"), QStringLiteral("#68739a"), QStringLiteral("#2f3545"), QStringLiteral("#147d91"), QStringLiteral("#34548a"), QStringLiteral("#587539"), QStringLiteral("#7847a9"), QStringLiteral("#9a5b13"), QStringLiteral("#c6cad8"), QStringLiteral("#ffffff"), QStringLiteral("#e9ecf4"), QStringLiteral("#2f3545"), QStringLiteral("#cbd3e6"), QStringLiteral("#b8bfd1")});
+        themeSettings.setValue(QStringLiteral("appearance/themes/Tokyo Night Moon/paletteVersion"), 3);
         themeSettings.sync();
     }
     if (themeName != QStringLiteral("Default")) {
