@@ -1953,14 +1953,18 @@ void MainWindow::applyTheme(bool dark)
         const auto articleListHeaderImage = imagePath(QStringLiteral("articleListHeader"));
         const auto statusImage = imagePath(QStringLiteral("statusBar"));
         if (!toolbarImage.isEmpty()) style += QStringLiteral(" QToolBar#ReadingToolbar { border-image: url('%1') 0 0 0 0 stretch stretch; }").arg(toolbarImage);
-        if (!groupImage.isEmpty()) style += QStringLiteral(" QWidget#groupPane, QTreeWidget#groupsView { border-image: url('%1') 0 0 0 0 stretch stretch; }").arg(groupImage);
-        if (!articleImage.isEmpty()) style += QStringLiteral(" QWidget#articlePane, QTreeWidget#articlesView, QTextBrowser { border-image: url('%1') 0 0 0 0 stretch stretch; }").arg(articleImage);
+        // Keep the tree/list surfaces solid so their alternating row painter
+        // owns the entire row. Applying a full pane bitmap to a tree leaves
+        // dark artwork edges visible at the ends of otherwise light stripes.
+        if (!groupImage.isEmpty()) style += QStringLiteral(" QWidget#groupPane { border-image: url('%1') 0 0 0 0 stretch stretch; }").arg(groupImage);
+        if (!articleImage.isEmpty()) style += QStringLiteral(" QWidget#articlePane, QTextBrowser { border-image: url('%1') 0 0 0 0 stretch stretch; }").arg(articleImage);
         if (!headerImage.isEmpty()) style += QStringLiteral(" QWidget#articleHeader { border-image: url('%1') 0 0 0 0 stretch stretch; }").arg(headerImage);
         // Header artwork is a horizontal strip. Repeat it across the header
         // instead of stretching the pixels when Subject or another column is
         // resized; this keeps the bevel and highlights visually consistent.
         if (!groupHeaderImage.isEmpty()) style += QStringLiteral(" QHeaderView#groupsHeader { border-image: url('%1') 0 0 0 0 repeat stretch; }").arg(groupHeaderImage);
         if (!articleListHeaderImage.isEmpty()) style += QStringLiteral(" QHeaderView#articlesHeader { border-image: url('%1') 0 0 0 0 repeat stretch; }").arg(articleListHeaderImage);
+        style += QStringLiteral(" QHeaderView#articlesHeader { border-top: 2px solid palette(mid); border-bottom: 2px solid palette(mid); }");
         if (!statusImage.isEmpty()) style += QStringLiteral(" QStatusBar#scoutStatusBar { border-image: url('%1') 0 0 0 0 stretch stretch; }").arg(statusImage);
         if (!borderImage.isEmpty()) style += QStringLiteral(" QMainWindow { border-image: url('%1') 1 1 1 1 stretch stretch; } QHeaderView::section { border-image: none; }").arg(borderImage);
         // Column dividers must never inherit a full-width border image. Use
