@@ -1948,6 +1948,7 @@ void MainWindow::applyTheme(bool dark)
         const auto articleImage = imagePath(QStringLiteral("articlePane"));
         const auto headerImage = imagePath(QStringLiteral("articleHeader"));
         const auto borderImage = imagePath(QStringLiteral("borders"));
+        const auto separatorImage = imagePath(QStringLiteral("separator"));
         const auto groupHeaderImage = imagePath(QStringLiteral("groupHeader"));
         const auto articleListHeaderImage = imagePath(QStringLiteral("articleListHeader"));
         const auto statusImage = imagePath(QStringLiteral("statusBar"));
@@ -1961,7 +1962,8 @@ void MainWindow::applyTheme(bool dark)
         if (!groupHeaderImage.isEmpty()) style += QStringLiteral(" QHeaderView#groupsHeader { border-image: url('%1') 0 0 0 0 repeat stretch; }").arg(groupHeaderImage);
         if (!articleListHeaderImage.isEmpty()) style += QStringLiteral(" QHeaderView#articlesHeader { border-image: url('%1') 0 0 0 0 repeat stretch; }").arg(articleListHeaderImage);
         if (!statusImage.isEmpty()) style += QStringLiteral(" QStatusBar#scoutStatusBar { border-image: url('%1') 0 0 0 0 stretch stretch; }").arg(statusImage);
-        if (!borderImage.isEmpty()) style += QStringLiteral(" QMainWindow, QSplitter::handle, QHeaderView::section { border-image: url('%1') 1 1 1 1 stretch stretch; }").arg(borderImage);
+        if (!borderImage.isEmpty()) style += QStringLiteral(" QMainWindow, QHeaderView::section { border-image: url('%1') 1 1 1 1 stretch stretch; }").arg(borderImage);
+        if (!separatorImage.isEmpty()) style += QStringLiteral(" QSplitter::handle { border-image: url('%1') 1 1 1 1 repeat stretch; }").arg(separatorImage);
         for (auto it = m_themeIconActions.cbegin(); it != m_themeIconActions.cend(); ++it) {
             const auto iconPath = imagePath(QStringLiteral("icon-%1").arg(it.key()));
             it.value()->setIcon(iconPath.isEmpty() ? QIcon(QStringLiteral(":/icons/assets/icons/%1.png").arg(it.key())) : QIcon(iconPath));
@@ -2106,8 +2108,8 @@ void MainWindow::customizeTheme()
         });
         colorsForm->addRow(labels.at(i), button); buttons << button;
     }
-    const QStringList imageNames{QStringLiteral("toolbar"), QStringLiteral("groupPane"), QStringLiteral("articlePane"), QStringLiteral("articleHeader"), QStringLiteral("groupHeader"), QStringLiteral("articleListHeader"), QStringLiteral("statusBar"), QStringLiteral("borders"), QStringLiteral("icon-connect"), QStringLiteral("icon-settings"), QStringLiteral("icon-download"), QStringLiteral("icon-refetch"), QStringLiteral("icon-compose"), QStringLiteral("icon-reply"), QStringLiteral("icon-post"), QStringLiteral("icon-tasks")};
-    const QStringList imageLabels{tr("Toolbar background:"), tr("Group pane background:"), tr("Article pane background:"), tr("Article header background:"), tr("Group column header:"), tr("Article column header:"), tr("Status bar background:"), tr("Border image:"), tr("Connect icon:"), tr("Settings icon:"), tr("Fetch icon:"), tr("Refetch icon:"), tr("Compose icon:"), tr("Follow-up icon:"), tr("Email reply icon:"), tr("Tasks icon:")};
+    const QStringList imageNames{QStringLiteral("toolbar"), QStringLiteral("groupPane"), QStringLiteral("articlePane"), QStringLiteral("articleHeader"), QStringLiteral("groupHeader"), QStringLiteral("articleListHeader"), QStringLiteral("statusBar"), QStringLiteral("borders"), QStringLiteral("separator"), QStringLiteral("icon-connect"), QStringLiteral("icon-settings"), QStringLiteral("icon-download"), QStringLiteral("icon-refetch"), QStringLiteral("icon-compose"), QStringLiteral("icon-reply"), QStringLiteral("icon-post"), QStringLiteral("icon-tasks")};
+    const QStringList imageLabels{tr("Toolbar background:"), tr("Group pane background:"), tr("Article pane background:"), tr("Article header background:"), tr("Group column header:"), tr("Article column header:"), tr("Status bar background:"), tr("Border image:"), tr("Separator image:"), tr("Connect icon:"), tr("Settings icon:"), tr("Fetch icon:"), tr("Refetch icon:"), tr("Compose icon:"), tr("Follow-up icon:"), tr("Email reply icon:"), tr("Tasks icon:")};
     QVector<QPushButton *> imageButtons;
     for (int i = 0; i < imageNames.size(); ++i) {
         auto *button = new QPushButton(&dialog);
@@ -2195,7 +2197,8 @@ void MainWindow::customizeTheme()
             }
             if (storedPath.isEmpty() && extracted.isValid()) {
                 for (const auto &modeName : {QStringLiteral("light"), QStringLiteral("dark")}) {
-                    const auto candidate = packageRoot.filePath(QStringLiteral("%1/%2.png").arg(modeName, imageName));
+                    auto candidate = packageRoot.filePath(QStringLiteral("%1/%2.png").arg(modeName, imageName));
+                    if (imageName == QStringLiteral("separator") && !QFileInfo::exists(candidate)) candidate = packageRoot.filePath(QStringLiteral("%1/borders.png").arg(modeName));
                     if (QFileInfo::exists(candidate)) {
                         const auto modeRoot = QDir(imageRoot).filePath(modeName); QDir().mkpath(modeRoot);
                         const auto modeStoredPath = QDir(modeRoot).filePath(QFileInfo(candidate).fileName());
