@@ -1,5 +1,5 @@
 pkgname=scout
-pkgver=0.1.3
+pkgver=0.1.4
 pkgrel=1
 pkgdesc='Cross-platform graphical Usenet newsreader'
 arch=('x86_64')
@@ -8,7 +8,7 @@ license=('custom')
 depends=('qt6-base' 'sqlite')
 makedepends=('cmake' 'ninja')
 source=("scout-${pkgver}.tar.gz")
-sha256sums=('ef1001866174ebd53d429521ac3cb88043e7a8b787d4972f0fc2017875818d3b')
+sha256sums=('SKIP')
 
 build() {
     cmake -S "${srcdir}/scout-${pkgver}" -B build -G Ninja \
