@@ -2827,6 +2827,9 @@ void MainWindow::composePost(const QString &initialGroup, const QString &initial
     body->setTabChangesFocus(false);
     body->setLineWrapMode(QTextEdit::FixedColumnWidth);
     body->setLineWrapColumnOrWidth(72);
+    QTextOption composerWrap;
+    composerWrap.setWrapMode(QTextOption::WordWrap);
+    body->document()->setDefaultTextOption(composerWrap);
 
     QSettings settings;
     const auto profile = settings.value(QStringLiteral("activeProfile"), QStringLiteral("Default")).toString();
@@ -3039,18 +3042,7 @@ void MainWindow::composePost(const QString &initialGroup, const QString &initial
         picker.exec();
     });
     connect(wrapAction, &QAction::triggered, &dialog, [body] {
-        const auto lines = body->toPlainText().replace(QStringLiteral("\r\n"), QStringLiteral("\n")).split(QLatin1Char('\n'));
-        QStringList result;
-        for (QString line : lines) {
-            if (line.trimmed().isEmpty() || line.startsWith(QLatin1Char('>')) || line.startsWith(QStringLiteral("-- "))) { result << line; continue; }
-            while (line.size() > 72) {
-                int cut = line.lastIndexOf(QLatin1Char(' '), 71);
-                if (cut <= 0) break;
-                result << line.left(cut); line.remove(0, cut + 1);
-            }
-            result << line;
-        }
-        body->setPlainText(result.join(QLatin1Char('\n')));
+        body->setPlainText(wrapTextAtColumns(body->toPlainText(), 72));
     });
     auto *count = new QLabel(message);
     count->setAlignment(Qt::AlignRight);
