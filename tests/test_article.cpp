@@ -5,6 +5,13 @@
 class ArticleTest : public QObject {
     Q_OBJECT
 private slots:
+    void messageIdValidationAndExtraction() {
+        QVERIFY(isValidMessageId(QStringLiteral("<one@example.com>")));
+        QVERIFY(isValidMessageId(QStringLiteral("one@example.com")));
+        QVERIFY(!isValidMessageId(QStringLiteral("<bad id@example.com>")));
+        QCOMPARE(normalizeMessageId(QStringLiteral("one@example.com")), QStringLiteral("<one@example.com>"));
+        QCOMPARE(extractMessageIds(QStringLiteral("<a@example.com> <b@example.com>")), QStringList({QStringLiteral("<a@example.com>"), QStringLiteral("<b@example.com>")}));
+    }
     void parsesOverview() {
         const auto article = parseOverviewLine("42\tA subject\tAuthor <a@example.com>\tThu, 12 Dec 2024 10:00:00 +0000\t<42@example.com>\t<41@example.com>\t123\t8\tXref: example 42");
         QCOMPARE(article.number, 42);

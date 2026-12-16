@@ -56,6 +56,11 @@ private slots:
     void markGroupRead();
     void catchUpGroup();
     void retrieveAllGroupHeaders();
+    void sampleRecentHeaders();
+    void jumpToMessageId();
+    void openMessageId(const QString &messageId, bool forceRefresh = false);
+    void navigateBack();
+    void navigateForward();
     void getNewSelectedGroupHeaders();
     void showHelpCenter();
     void connectOnStartup();
@@ -66,6 +71,7 @@ private slots:
     void configureScoring();
     void switchProfile(const QString &profile);
     void openLogFolder();
+    void finishDirectArticle(const Article &article);
 
 private:
     void createMenus();
@@ -138,4 +144,10 @@ private:
     int m_binaryQueueIndex = 0;
     int m_binaryRetryCount = 0;
     QString m_binaryGroup;
+    QString m_pendingMessageId;
+    QString m_pendingDirectGroup;
+    struct NavigationEntry { QString group; QString messageId; };
+    QVector<NavigationEntry> m_backHistory;
+    QVector<NavigationEntry> m_forwardHistory;
+    bool m_restoringNavigation = false;
 };

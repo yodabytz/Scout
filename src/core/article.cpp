@@ -65,3 +65,33 @@ QString quoteText(const QString &text, const QString &prefix)
         quoted << prefix + line;
     return quoted.join('\n');
 }
+
+bool isValidMessageId(const QString &value)
+{
+    const auto normalized = normalizeMessageId(value);
+    if (normalized.size() < 5 || !normalized.startsWith(QLatin1Char('<')) || !normalized.endsWith(QLatin1Char('>'))) return false;
+    const auto inner = normalized.mid(1, normalized.size() - 2);
+    if (inner.contains(QRegularExpression(QStringLiteral("[\\s\\x00-\\x1f\\x7f<>]")))) return false;
+    const int at = inner.lastIndexOf(QLatin1Char('@'));
+    return at > 0 && at < inner.size() - 1;
+}
+
+QString normalizeMessageId(const QString &value)
+{
+    QString result = value.trimmed();
+    if (result.startsWith(QLatin1Char('<')) && result.endsWith(QLatin1Char('>'))) return result;
+    if (!result.isEmpty() && !result.contains(QRegularExpression(QStringLiteral("[\\s<>\\x00-\\x1f\\x7f]")))) return QStringLiteral("<%1>").arg(result);
+    return {};
+}
+
+QStringList extractMessageIds(const QString &value)
+{
+    static const QRegularExpression expression(QStringLiteral("<[^<>\\s\\x00-\\x1f\\x7f]+@[^<>\\s\\x00-\\x1f\\x7f]+>"));
+    QStringList result;
+    auto matches = expression.globalMatch(value);
+    while (matches.hasNext()) {
+        const auto id = matches.next().captured(0);
+        if (isValidMessageId(id)) result.append(id);
+    }
+    return result;
+}

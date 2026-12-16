@@ -30,7 +30,9 @@ bool Database::open(const QString &path, QString *error)
         QStringLiteral("CREATE TABLE IF NOT EXISTS groups (name TEXT PRIMARY KEY, description TEXT NOT NULL DEFAULT '')"),
         QStringLiteral("CREATE TABLE IF NOT EXISTS articles (group_name TEXT NOT NULL, number INTEGER NOT NULL, subject TEXT, author TEXT, date TEXT, message_id TEXT, references_text TEXT, bytes INTEGER, lines INTEGER, read INTEGER NOT NULL DEFAULT 0, body BLOB, PRIMARY KEY(group_name, number))"),
         QStringLiteral("CREATE INDEX IF NOT EXISTS idx_articles_message_id ON articles(message_id)"),
-        QStringLiteral("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        QStringLiteral("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)"),
+        QStringLiteral("CREATE TABLE IF NOT EXISTS direct_articles (message_id TEXT PRIMARY KEY, group_name TEXT NOT NULL DEFAULT '', subject TEXT, author TEXT, date TEXT, references_text TEXT, bytes INTEGER, lines INTEGER, read INTEGER NOT NULL DEFAULT 0, body BLOB, raw_headers TEXT)"),
+        QStringLiteral("CREATE INDEX IF NOT EXISTS idx_direct_articles_group ON direct_articles(group_name)")
     };
     for (const auto &statement : schema) {
         if (!query.exec(statement)) {
@@ -101,6 +103,7 @@ bool Database::saveHeaders(const QString &group, const QVector<ArticleHeader> &h
     query.prepare(QStringLiteral("INSERT INTO articles(group_name, number, subject, author, date, message_id, references_text, bytes, lines, read) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
                                   "ON CONFLICT(group_name, number) DO UPDATE SET subject=excluded.subject, author=excluded.author, date=excluded.date, message_id=excluded.message_id, references_text=excluded.references_text, bytes=excluded.bytes, lines=excluded.lines"));
     for (const auto &article : headers) {
+        if (article.number <= 0) continue;
         query.bindValue(0, group); query.bindValue(1, article.number); query.bindValue(2, article.subject);
         query.bindValue(3, article.author); query.bindValue(4, article.date.toString(Qt::ISODate));
         query.bindValue(5, article.messageId); query.bindValue(6, article.references);
@@ -140,6 +143,66 @@ bool Database::saveBody(const QString &messageId, const QByteArray &body)
     const bool ok = query.exec();
     if (!ok) qCWarning(scoutDatabaseLog) << "Saving body failed" << query.lastError().text();
     return ok;
+}
+
+bool Database::saveDirectArticle(const QString &group, const Article &article)
+{
+    if (!isValidMessageId(article.header.messageId)) return false;
+    QSqlQuery query(m_db);
+    query.prepare(QStringLiteral("INSERT INTO direct_articles(message_id, group_name, subject, author, date, references_text, bytes, lines, read, body, raw_headers) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(message_id) DO UPDATE SET group_name=excluded.group_name, subject=excluded.subject, author=excluded.author, date=excluded.date, references_text=excluded.references_text, bytes=excluded.bytes, lines=excluded.lines, body=excluded.body, raw_headers=excluded.raw_headers"));
+    query.addBindValue(article.header.messageId);
+    query.addBindValue(group);
+    query.addBindValue(article.header.subject);
+    query.addBindValue(article.header.author);
+    query.addBindValue(article.header.date.toString(Qt::ISODate));
+    query.addBindValue(article.header.references);
+    query.addBindValue(article.header.bytes);
+    query.addBindValue(article.header.lines);
+    query.addBindValue(article.header.read ? 1 : 0);
+    query.addBindValue(article.body);
+    query.addBindValue(article.rawHeaders.join(QStringLiteral("\n")));
+    const bool ok = query.exec();
+    if (!ok) qCWarning(scoutDatabaseLog) << "Saving direct article failed" << article.header.messageId << query.lastError().text();
+    return ok;
+}
+
+bool Database::articleByMessageId(const QString &messageId, Article *article, QString *group) const
+{
+    if (!article || !isValidMessageId(messageId)) return false;
+    QSqlQuery direct(m_db);
+    direct.prepare(QStringLiteral("SELECT group_name, subject, author, date, references_text, bytes, lines, read, body, raw_headers FROM direct_articles WHERE message_id=?"));
+    direct.addBindValue(messageId);
+    if (direct.exec() && direct.next()) {
+        article->header.messageId = messageId;
+        article->header.subject = direct.value(1).toString();
+        article->header.author = direct.value(2).toString();
+        article->header.date = QDateTime::fromString(direct.value(3).toString(), Qt::ISODate);
+        article->header.references = direct.value(4).toString();
+        article->header.bytes = direct.value(5).toLongLong();
+        article->header.lines = direct.value(6).toLongLong();
+        article->header.read = direct.value(7).toBool();
+        article->body = direct.value(8).toByteArray();
+        article->rawHeaders = direct.value(9).toString().split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+        if (group) *group = direct.value(0).toString();
+        return true;
+    }
+    QSqlQuery cached(m_db);
+    cached.prepare(QStringLiteral("SELECT group_name, number, subject, author, date, references_text, bytes, lines, read, body, raw_headers FROM articles WHERE message_id=? ORDER BY body IS NOT NULL DESC LIMIT 1"));
+    cached.addBindValue(messageId);
+    if (!cached.exec() || !cached.next()) return false;
+    article->header.messageId = messageId;
+    article->header.number = cached.value(1).toLongLong();
+    article->header.subject = cached.value(2).toString();
+    article->header.author = cached.value(3).toString();
+    article->header.date = QDateTime::fromString(cached.value(4).toString(), Qt::ISODate);
+    article->header.references = cached.value(5).toString();
+    article->header.bytes = cached.value(6).toLongLong();
+    article->header.lines = cached.value(7).toLongLong();
+    article->header.read = cached.value(8).toBool();
+    article->body = cached.value(9).toByteArray();
+    article->rawHeaders = cached.value(10).toString().split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+    if (group) *group = cached.value(0).toString();
+    return true;
 }
 
 bool Database::saveRawHeaders(const QString &group, qint64 number, const QStringList &headers)

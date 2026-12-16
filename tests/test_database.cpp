@@ -22,6 +22,12 @@ private slots:
         QCOMPARE(database.unreadCount("test.group"), 0);
         QVERIFY(database.saveBody(header.messageId, "body"));
         QCOMPARE(database.body(header.messageId), QByteArray("body"));
+        Article direct; direct.header.messageId = "<direct@example.com>"; direct.header.subject = "Direct"; direct.body = "direct body";
+        QVERIFY(database.saveDirectArticle("test.group", direct));
+        Article loaded; QString loadedGroup;
+        QVERIFY(database.articleByMessageId("<direct@example.com>", &loaded, &loadedGroup));
+        QCOMPARE(loaded.body, QByteArray("direct body"));
+        QCOMPARE(loadedGroup, QStringLiteral("test.group"));
     }
 };
 

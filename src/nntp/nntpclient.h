@@ -21,6 +21,7 @@ public:
     void probeGroup(const QString &group);
     void getHeaders(const QString &group, qint64 first = 0, qint64 last = 0);
     void getArticle(const QString &group, qint64 number);
+    void getArticleByMessageId(const QString &group, const QString &messageId);
     void post(const QByteArray &article);
 
 signals:
@@ -40,13 +41,14 @@ private slots:
     void sslErrors(const QList<QSslError> &errors);
 
 private:
-    enum class Operation { None, List, GroupRange, Headers, Article, Post };
+    enum class Operation { None, List, GroupRange, Headers, Article, ArticleByMessageId, Post };
     struct Request {
         Operation operation = Operation::None;
         QString group;
         qint64 first = 0;
         qint64 last = 0;
         qint64 number = 0;
+        QString messageId;
         QByteArray post;
     };
     void sendCommand(const QByteArray &command, Operation operation);

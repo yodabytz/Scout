@@ -60,6 +60,7 @@
 #include <QPushButton>
 #include <QSpinBox>
 #include <QCheckBox>
+#include <QRadioButton>
 #include <QListWidget>
 #include <QTabWidget>
 #include <QToolBar>
@@ -123,6 +124,30 @@ QString linkifyEscapedText(const QString &escaped)
                 .arg(href, visible);
             result += match.captured(1).mid(visible.size());
         }
+        cursor = match.capturedEnd();
+    }
+    result += escaped.mid(cursor);
+    return result;
+}
+
+QString linkifyMessageIds(const QString &value, const QString &linkColor)
+{
+    const auto escaped = value.toHtmlEscaped();
+    static const QRegularExpression expression(QStringLiteral("&lt;[^&<>\\s]+@[^&<>\\s]+&gt;"));
+    QString result;
+    int cursor = 0;
+    auto matches = expression.globalMatch(escaped);
+    while (matches.hasNext()) {
+        const auto match = matches.next();
+        result += escaped.mid(cursor, match.capturedStart() - cursor);
+        const auto visible = match.captured(0);
+        QString id = visible;
+        id.replace(QStringLiteral("&lt;"), QStringLiteral("<"));
+        id.replace(QStringLiteral("&gt;"), QStringLiteral(">"));
+        id.replace(QStringLiteral("&amp;"), QStringLiteral("&"));
+        const auto href = QStringLiteral("scout-messageid:%1").arg(QString::fromLatin1(QUrl::toPercentEncoding(id)));
+        result += QStringLiteral("<a href=\"%1\" style=\"color:%2; text-decoration:underline; cursor:pointer;\">%3</a>")
+            .arg(href, linkColor, visible);
         cursor = match.capturedEnd();
     }
     result += escaped.mid(cursor);
@@ -425,11 +450,11 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_database(new Da
     if (!m_database->open(dataDir + "/scout.sqlite", &error)) QMessageBox::critical(this, tr("Database Error"), error);
     loadScoreRules();
 
-    m_groups = new QTreeWidget; m_groups->setColumnCount(2); m_groups->setHeaderLabels({tr("Newsgroups"), tr("Unread")}); m_groups->setMinimumWidth(250); m_groups->setUniformRowHeights(true); m_groups->header()->setStretchLastSection(false); m_groups->header()->setSectionResizeMode(0, QHeaderView::Stretch); m_groups->header()->setSectionResizeMode(1, QHeaderView::Fixed); m_groups->setColumnWidth(0, 205); m_groups->setColumnWidth(1, 65);
+    m_groups = new QTreeWidget; m_groups->setObjectName(QStringLiteral("groupsView")); m_groups->setColumnCount(2); m_groups->setHeaderLabels({tr("Newsgroups"), tr("Unread")}); m_groups->setMinimumWidth(250); m_groups->setUniformRowHeights(true); m_groups->header()->setStretchLastSection(false); m_groups->header()->setSectionResizeMode(0, QHeaderView::Stretch); m_groups->header()->setSectionResizeMode(1, QHeaderView::Fixed); m_groups->setColumnWidth(0, 205); m_groups->setColumnWidth(1, 65);
     m_groupSearch = new QLineEdit; m_groupSearch->setPlaceholderText(tr("Search all groups…")); m_groupSearch->setClearButtonEnabled(true);
     m_groupView = new QComboBox; m_groupView->addItems({tr("All groups"), tr("Subscriptions only")});
     auto *groupPane = new QWidget; auto *groupLayout = new QVBoxLayout(groupPane); groupLayout->setContentsMargins(0, 0, 0, 0); groupLayout->addWidget(m_groupView); groupLayout->addWidget(m_groupSearch); groupLayout->addWidget(m_groups);
-    m_articles = new ArticleTreeWidget; m_articles->setColumnCount(6); m_articles->setHeaderLabels({tr("Subject"), tr("Thread"), tr("Score"), tr("Author"), tr("Lines"), tr("Date")}); m_articles->setUniformRowHeights(true); m_articles->setIndentation(18); m_articles->setRootIsDecorated(true); m_articles->setItemsExpandable(true); m_articles->setExpandsOnDoubleClick(false); m_articles->setAlternatingRowColors(true); m_articles->setMinimumHeight(260);
+    m_articles = new ArticleTreeWidget; m_articles->setObjectName(QStringLiteral("articlesView")); m_articles->setColumnCount(6); m_articles->setHeaderLabels({tr("Subject"), tr("Thread"), tr("Score"), tr("Author"), tr("Lines"), tr("Date")}); m_articles->setUniformRowHeights(true); m_articles->setIndentation(18); m_articles->setRootIsDecorated(true); m_articles->setItemsExpandable(true); m_articles->setExpandsOnDoubleClick(false); m_articles->setAlternatingRowColors(true); m_articles->setMinimumHeight(260);
     m_articles->setSelectionBehavior(QAbstractItemView::SelectRows); m_articles->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_articles->header()->setStretchLastSection(true); m_articles->header()->setSectionsMovable(true); m_articles->header()->setCascadingSectionResizes(false);
     m_articles->header()->setSectionsClickable(true);
@@ -442,9 +467,27 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_database(new Da
     m_articles->header()->setSortIndicator(m_articleSortColumn, m_articleSortOrder); m_articles->header()->setSortIndicatorShown(true);
     m_articles->setItemDelegate(new ThreadTreeDelegate(m_articles));
     m_reader = new QTextBrowser; m_reader->setOpenExternalLinks(false); m_reader->setOpenLinks(false); m_reader->setLineWrapMode(QTextEdit::WidgetWidth); m_reader->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff); m_reader->setFontFamily(QStringLiteral("Menlo")); m_reader->setFrameShape(QFrame::NoFrame);
-    connect(m_reader, &QTextBrowser::anchorClicked, this, [](const QUrl &url) {
+    m_reader->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_reader, &QTextBrowser::anchorClicked, this, [this](const QUrl &url) {
+        if (url.scheme() == QStringLiteral("scout-messageid")) {
+            const auto encoded = url.toString(QUrl::FullyEncoded).mid(QStringLiteral("scout-messageid:").size());
+            openMessageId(QUrl::fromPercentEncoding(encoded.toUtf8()));
+            return;
+        }
         qCInfo(scoutUiLog) << "Opening article link" << url;
         QDesktopServices::openUrl(url);
+    });
+    connect(m_reader, &QTextBrowser::customContextMenuRequested, this, [this](const QPoint &position) {
+        const auto anchor = m_reader->anchorAt(position);
+        if (!anchor.startsWith(QStringLiteral("scout-messageid:"))) return;
+        const auto encoded = anchor.mid(QStringLiteral("scout-messageid:").size());
+        const auto messageId = QUrl::fromPercentEncoding(encoded.toUtf8());
+        QMenu menu(this);
+        menu.addAction(tr("Open Article"), this, [this, messageId] { openMessageId(messageId); });
+        menu.addAction(tr("Retrieve Article Again"), this, [this, messageId] { openMessageId(messageId, true); });
+        menu.addSeparator();
+        menu.addAction(tr("Copy Message-ID"), this, [messageId] { QApplication::clipboard()->setText(messageId); });
+        menu.exec(m_reader->viewport()->mapToGlobal(position));
     });
     auto *articleHeader = new QWidget; articleHeader->setObjectName(QStringLiteral("articleHeader")); auto *articleHeaderLayout = new QHBoxLayout(articleHeader); articleHeaderLayout->setContentsMargins(10, 6, 8, 6); articleHeaderLayout->setSpacing(8);
     m_articleMeta = new QLabel(tr("Select an article to read")); m_articleMeta->setObjectName(QStringLiteral("articleMeta")); m_articleMeta->setMinimumWidth(0); m_articleMeta->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
@@ -610,6 +653,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_database(new Da
     auto *groupSeparator = m_groups->addAction(QString()); groupSeparator->setSeparator(true);
     m_groups->addAction(tr("Mark Group Read"), this, &MainWindow::markGroupRead);
     m_groups->addAction(tr("Catch Up Group"), this, &MainWindow::catchUpGroup);
+    m_groups->addAction(tr("Sample Recent Headers…"), this, &MainWindow::sampleRecentHeaders);
     m_groups->addAction(tr("Retrieve Headers for Group…"), this, &MainWindow::retrieveAllGroupHeaders);
     m_articles->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(m_articles, &QTreeWidget::customContextMenuRequested, this, [this](const QPoint &position) {
@@ -786,11 +830,19 @@ void MainWindow::createMenus()
     server->addAction(tr("Connect"), this, &MainWindow::connectServer, QKeySequence("Ctrl+K"));
     server->addAction(tr("Configure…"), this, &MainWindow::configureServer);
     server->addAction(tr("Refresh Subscribed Headers"), this, &MainWindow::refreshSubscribedHeaders);
+    server->addAction(tr("Get New Headers"), this, &MainWindow::getNewSelectedGroupHeaders);
+    server->addAction(tr("Sample Recent Headers…"), this, &MainWindow::sampleRecentHeaders);
+    server->addAction(tr("Get All Headers"), this, &MainWindow::retrieveAllGroupHeaders);
     server->addAction(tr("Get Newsgroup Directory"), this, &MainWindow::listGroups);
     server->addSeparator(); server->addAction(tr("Quit"), qApp, &QApplication::quit, QKeySequence::Quit);
+    auto *edit = menuBar()->addMenu(tr("Edit"));
+    edit->addAction(tr("Back"), this, &MainWindow::navigateBack, QKeySequence(Qt::ALT | Qt::Key_Left));
+    edit->addAction(tr("Forward"), this, &MainWindow::navigateForward, QKeySequence(Qt::ALT | Qt::Key_Right));
+    edit->addSeparator();
+    edit->addAction(tr("Jump to Message-ID…"), this, &MainWindow::jumpToMessageId, QKeySequence(Qt::CTRL | Qt::Key_J));
     auto *view = menuBar()->addMenu(tr("View")); view->addAction(tr("Zoom Article"), [this] { m_articles->setVisible(!m_articles->isVisible()); }); view->addAction(tr("Task Manager"), this, &MainWindow::showTasks); view->addAction(tr("Customize Theme…"), this, &MainWindow::customizeTheme); view->addAction(tr("Scoring Rules…"), this, &MainWindow::configureScoring);
     auto *darkMode = view->addAction(tr("Dark Mode")); darkMode->setCheckable(true); darkMode->setChecked(QSettings().value(QStringLiteral("appearance/darkMode"), false).toBool()); connect(darkMode, &QAction::toggled, this, &MainWindow::applyTheme);
-    auto *article = menuBar()->addMenu(tr("Article")); article->addAction(tr("Fetch/Refresh Selected Body"), this, &MainWindow::fetchSelectedArticle); article->addAction(tr("Save Decoded Binary…"), this, &MainWindow::saveDecodedAttachment); article->addAction(tr("Reply by Email"), this, &MainWindow::replyByEmail); auto *headersAction = article->addAction(tr("Show All Headers")); headersAction->setCheckable(true); connect(headersAction, &QAction::toggled, this, [this](bool checked) { if (m_showAllHeaders != checked) toggleAllHeaders(); }); article->addAction(tr("Mark Read"), [this] { if (auto *item = m_articles->currentItem()) markArticleRead(item->data(0, Qt::UserRole).toInt()); });
+    auto *article = menuBar()->addMenu(tr("Article")); article->addAction(tr("Fetch/Refresh Selected Body"), this, &MainWindow::fetchSelectedArticle); article->addAction(tr("Save Decoded Binary…"), this, &MainWindow::saveDecodedAttachment); article->addAction(tr("Reply by Email"), this, &MainWindow::replyByEmail); article->addAction(tr("Jump to Message-ID…"), this, &MainWindow::jumpToMessageId, QKeySequence(Qt::CTRL | Qt::Key_J)); auto *headersAction = article->addAction(tr("Show All Headers")); headersAction->setCheckable(true); connect(headersAction, &QAction::toggled, this, [this](bool checked) { if (m_showAllHeaders != checked) toggleAllHeaders(); }); article->addAction(tr("Mark Read"), [this] { if (auto *item = m_articles->currentItem()) markArticleRead(item->data(0, Qt::UserRole).toInt()); });
     auto *post = menuBar()->addMenu(tr("Post")); post->addAction(tr("New Post…"), this, &MainWindow::newPost); post->addAction(tr("Follow Up to Newsgroup"), this, &MainWindow::followUpToGroup); post->addAction(tr("Reply by Email"), this, &MainWindow::replyByEmail);
     auto *help = menuBar()->addMenu(tr("Help")); help->addAction(tr("Scout Help Center…"), this, &MainWindow::showHelpCenter); help->addAction(tr("Open Log Folder"), this, &MainWindow::openLogFolder); help->addAction(tr("About Scout"), this, [this] {
         QMessageBox::about(this, tr("About Scout"), tr("<h3>Scout Newsreader</h3><p>Version %1</p><p>A modern, portable Usenet reader inspired by Forté Agent and Pan.</p>").arg(QCoreApplication::applicationVersion()));
@@ -1175,7 +1227,8 @@ void MainWindow::handleHeaders(const QString &group, const QVector<ArticleHeader
     merged = ruleVisible;
     qint64 highWater = QSettings().value(serverSettingKey(QStringLiteral("highWater/%1").arg(group)), 0).toLongLong();
     for (const auto &header : headers) highWater = qMax(highWater, header.number);
-    if (highWater > 0) QSettings().setValue(serverSettingKey(QStringLiteral("highWater/%1").arg(group)), highWater);
+    const bool updateRetrievalRecord = settings.value(QStringLiteral("reading/updateRetrievalRecord"), true).toBool();
+    if (highWater > 0 && (!m_recentSampleOnly || updateRetrievalRecord)) QSettings().setValue(serverSettingKey(QStringLiteral("highWater/%1").arg(group)), highWater);
     // Persist only the server's new/updated overview rows. The database
     // upsert preserves local read flags and cached article bodies.
     m_database->saveHeaders(databaseGroup(group), headers);
@@ -1444,6 +1497,10 @@ void MainWindow::handleArticle(const Article &article)
         requestNextBinaryPart();
         return;
     }
+    if (!m_pendingMessageId.isEmpty()) {
+        finishDirectArticle(article);
+        return;
+    }
     Article loaded = article;
     loaded.header.fields = normalizedArticleFields(loaded.rawHeaders);
     if (m_pendingArticleRow >= 0 && m_pendingArticleRow < m_currentHeaders.size()) {
@@ -1505,6 +1562,15 @@ void MainWindow::markArticleRead(int row)
 
 void MainWindow::showError(const QString &message)
 {
+    if (!m_pendingMessageId.isEmpty()) {
+        const auto id = m_pendingMessageId;
+        m_pendingMessageId.clear();
+        m_pendingDirectGroup.clear();
+        m_activity->setRange(0, 1); m_activity->setValue(0);
+        setStatus(tr("Article unavailable: %1").arg(id));
+        QMessageBox::information(this, tr("Article Unavailable"), tr("The requested article is not available on this news server.\n\nMessage-ID: %1\n\n%2").arg(id, message));
+        return;
+    }
     if (m_binaryQueueActive) {
         qCWarning(scoutUiLog) << "Binary download aborted" << message;
         m_binaryQueueActive = false;
@@ -1621,10 +1687,17 @@ void MainWindow::renderArticle()
     const QString headerLabelColor = themeColor(QStringLiteral("headerLabel"), dark ? QColor(QStringLiteral("#8ea8bd")) : QColor(QStringLiteral("#5a7183")));
     const QString headerValueColor = themeColor(QStringLiteral("headerValue"), dark ? QColor(QStringLiteral("#d6e3ee")) : QColor(QStringLiteral("#283c4b")));
     const QString headerEmailColor = themeColor(QStringLiteral("headerEmail"), dark ? QColor(QStringLiteral("#9fc8ec")) : QColor(QStringLiteral("#3d6f9b")));
+    const QString hyperlinkColor = themeColor(QStringLiteral("hyperlink"), QColor(headerEmailColor));
     const QString bodyBackground = themeColor(QStringLiteral("bodyBackground"), dark ? QColor(QStringLiteral("#252b32")) : QColor(Qt::white));
     QStringList headerLines;
     if (m_showAllHeaders && !m_currentArticle.rawHeaders.isEmpty()) {
-        headerLines = m_currentArticle.rawHeaders;
+        // Unfold only the display copy. The raw source retained in Article is
+        // never modified, while folded References/In-Reply-To values become a
+        // single readable line whose individual IDs can be linked.
+        for (const auto &raw : m_currentArticle.rawHeaders) {
+            if ((raw.startsWith(QLatin1Char(' ')) || raw.startsWith(QLatin1Char('\t'))) && !headerLines.isEmpty()) headerLines.last() += QLatin1Char(' ') + raw.trimmed();
+            else headerLines.append(raw);
+        }
     } else if (m_showAllHeaders && !m_currentArticle.header.fields.isEmpty()) {
         // Cached bodies do not retain the original raw header block. Use the
         // normalized complete field map so the Headers toggle still expands
@@ -1644,6 +1717,7 @@ void MainWindow::renderArticle()
         headerLines << QStringLiteral("From: ") + m_currentArticle.header.author;
         if (m_currentArticle.header.messageId.size()) headerLines << QStringLiteral("Message-ID: ") + m_currentArticle.header.messageId;
         if (m_currentArticle.header.references.size()) headerLines << QStringLiteral("References: ") + m_currentArticle.header.references;
+        if (m_currentArticle.header.fields.contains(QStringLiteral("in-reply-to"))) headerLines << QStringLiteral("In-Reply-To: ") + m_currentArticle.header.fields.value(QStringLiteral("in-reply-to"));
     }
     if (m_articleMeta) {
         if (m_currentArticle.header.subject.isEmpty()) {
@@ -1679,7 +1753,12 @@ void MainWindow::renderArticle()
                 valueHtml = QStringLiteral("<span style=\"color:%1;\">%2</span><span style=\"color:%3;\">%4</span>")
                     .arg(headerValueColor, match.captured(1).toHtmlEscaped(), headerEmailColor, match.captured(2).toHtmlEscaped());
             } else {
-                valueHtml = QStringLiteral("<span style=\"color:%1;\">%2</span>").arg(headerValueColor, value.toHtmlEscaped());
+                const auto fieldName = line.left(colon).trimmed();
+                const bool messageIdField = fieldName.compare(QStringLiteral("Message-ID"), Qt::CaseInsensitive) == 0
+                    || fieldName.compare(QStringLiteral("References"), Qt::CaseInsensitive) == 0
+                    || fieldName.compare(QStringLiteral("In-Reply-To"), Qt::CaseInsensitive) == 0;
+                const auto content = messageIdField ? linkifyMessageIds(value, hyperlinkColor) : value.toHtmlEscaped();
+                valueHtml = QStringLiteral("<span style=\"color:%1;\">%2</span>").arg(headerValueColor, content);
             }
             html += QStringLiteral("<div><span style=\"color:%1; font-weight:600;\">%2</span> %3</div>")
                 .arg(headerLabelColor, label, valueHtml);
@@ -1853,6 +1932,22 @@ void MainWindow::applyTheme(bool dark)
         m_groups->viewport()->setPalette(palette);
         m_reader->viewport()->setPalette(palette);
     }
+    if (themeName != QStringLiteral("Default")) {
+        const auto imagePath = [&](const QString &name) {
+            const auto path = themeSettings.value(QStringLiteral("appearance/themes/%1/images/%2").arg(themeName, name)).toString();
+            return QFileInfo::exists(path) ? path : QString();
+        };
+        const auto toolbarImage = imagePath(QStringLiteral("toolbar"));
+        const auto groupImage = imagePath(QStringLiteral("groupPane"));
+        const auto articleImage = imagePath(QStringLiteral("articlePane"));
+        const auto headerImage = imagePath(QStringLiteral("articleHeader"));
+        const auto borderImage = imagePath(QStringLiteral("borders"));
+        if (!toolbarImage.isEmpty()) style += QStringLiteral(" QToolBar#ReadingToolbar { border-image: url('%1') 0 0 0 0 stretch stretch; }").arg(toolbarImage);
+        if (!groupImage.isEmpty()) style += QStringLiteral(" QTreeWidget#groupsView { border-image: url('%1') 0 0 0 0 stretch stretch; }").arg(groupImage);
+        if (!articleImage.isEmpty()) style += QStringLiteral(" QTreeWidget#articlesView, QTextBrowser { border-image: url('%1') 0 0 0 0 stretch stretch; }").arg(articleImage);
+        if (!headerImage.isEmpty()) style += QStringLiteral(" QWidget#articleHeader { border-image: url('%1') 0 0 0 0 stretch stretch; }").arg(headerImage);
+        if (!borderImage.isEmpty()) style += QStringLiteral(" QMainWindow, QSplitter::handle, QHeaderView::section { border-image: url('%1') 1 1 1 1 stretch stretch; }").arg(borderImage);
+    }
     setStyleSheet(style);
     // Existing item brushes and native view palettes can otherwise remain
     // visually stale until the next process launch, most noticeably on the
@@ -1981,8 +2076,28 @@ void MainWindow::customizeTheme()
         });
         form->addRow(labels.at(i), button); buttons << button;
     }
+    const QStringList imageNames{QStringLiteral("toolbar"), QStringLiteral("groupPane"), QStringLiteral("articlePane"), QStringLiteral("articleHeader"), QStringLiteral("borders")};
+    const QStringList imageLabels{tr("Toolbar image:"), tr("Group pane image:"), tr("Article pane image:"), tr("Article header image:"), tr("Border image:")};
+    QVector<QPushButton *> imageButtons;
+    for (int i = 0; i < imageNames.size(); ++i) {
+        auto *button = new QPushButton(&dialog);
+        const auto path = settings.value(QStringLiteral("appearance/themes/%1/images/%2").arg(theme->currentText(), imageNames.at(i))).toString();
+        button->setText(path.isEmpty() ? tr("None") : QFileInfo(path).fileName()); button->setProperty("themeImage", path);
+        connect(button, &QPushButton::clicked, &dialog, [button, &dialog] {
+            const auto path = QFileDialog::getOpenFileName(&dialog, QObject::tr("Choose Theme Image"), {}, QObject::tr("Images (*.png *.jpg *.jpeg *.bmp *.svg)"));
+            if (!path.isEmpty()) { button->setProperty("themeImage", path); button->setText(QFileInfo(path).fileName()); }
+        });
+        form->addRow(imageLabels.at(i), button); imageButtons.append(button);
+    }
     loadTheme();
-    connect(theme, &QComboBox::currentTextChanged, &dialog, [loadTheme] { loadTheme(); });
+    connect(theme, &QComboBox::currentTextChanged, &dialog, [loadTheme, theme, imageNames, imageButtons, &settings] {
+        loadTheme();
+        const auto selected = theme->currentText();
+        for (int i = 0; i < imageButtons.size(); ++i) {
+            const auto path = selected == QStringLiteral("Default") ? QString() : settings.value(QStringLiteral("appearance/themes/%1/images/%2").arg(selected, imageNames.at(i))).toString();
+            imageButtons.at(i)->setProperty("themeImage", path); imageButtons.at(i)->setText(path.isEmpty() ? QObject::tr("None") : QFileInfo(path).fileName());
+        }
+    });
     connect(newTheme, &QPushButton::clicked, &dialog, [&] {
         bool ok = false; const QString name = QInputDialog::getText(&dialog, tr("New Theme"), tr("Theme name:"), QLineEdit::Normal, QString(), &ok).trimmed();
         if (ok && !name.isEmpty() && !themeNames.contains(name)) { themeNames << name; theme->addItem(name); theme->setCurrentText(name); }
@@ -2013,6 +2128,24 @@ void MainWindow::customizeTheme()
         settings.setValue(QStringLiteral("appearance/themes/%1/quoteFontFamily").arg(name), object.value(QStringLiteral("quoteFontFamily")).toString());
         settings.setValue(QStringLiteral("appearance/themes/%1/fontSize").arg(name), object.value(QStringLiteral("fontSize")).toInt(12));
         settings.setValue(QStringLiteral("appearance/themes/%1/quoteFontSize").arg(name), object.value(QStringLiteral("quoteFontSize")).toInt(12));
+        const auto importedImages = object.value(QStringLiteral("images")).toObject();
+        const auto imageRoot = QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)).filePath(QStringLiteral("themes/%1/images").arg(name));
+        QDir().mkpath(imageRoot);
+        for (const auto &imageName : {QStringLiteral("toolbar"), QStringLiteral("groupPane"), QStringLiteral("articlePane"), QStringLiteral("articleHeader"), QStringLiteral("borders")}) {
+            const auto value = importedImages.value(imageName);
+            QString storedPath = value.toString();
+            if (value.isObject()) {
+                const auto imageObject = value.toObject();
+                const auto fileName = QFileInfo(imageObject.value(QStringLiteral("fileName")).toString()).fileName();
+                const auto data = QByteArray::fromBase64(imageObject.value(QStringLiteral("data")).toString().toLatin1());
+                if (!fileName.isEmpty() && !data.isEmpty()) {
+                    storedPath = QDir(imageRoot).filePath(fileName);
+                    QSaveFile imageFile(storedPath);
+                    if (imageFile.open(QIODevice::WriteOnly) && imageFile.write(data) == data.size()) imageFile.commit();
+                }
+            }
+            settings.setValue(QStringLiteral("appearance/themes/%1/images/%2").arg(name, imageName), storedPath);
+        }
         settings.setValue(QStringLiteral("appearance/themeNames"), themeNames);
         settings.setValue(QStringLiteral("appearance/themeName"), name);
         settings.sync();
@@ -2040,7 +2173,16 @@ void MainWindow::customizeTheme()
             }
             modes.insert(modeName, colors);
         }
-        QJsonObject object; object.insert(QStringLiteral("scoutThemeVersion"), 1); object.insert(QStringLiteral("name"), name); object.insert(QStringLiteral("fontFamily"), font->currentFont().family()); object.insert(QStringLiteral("quoteFontFamily"), quoteFont->currentFont().family()); object.insert(QStringLiteral("fontSize"), fontSize->value()); object.insert(QStringLiteral("quoteFontSize"), quoteFontSize->value()); object.insert(QStringLiteral("modes"), modes);
+        QJsonObject images;
+        for (int i = 0; i < imageNames.size(); ++i) {
+            const auto path = imageButtons.at(i)->property("themeImage").toString();
+            QJsonObject image;
+            image.insert(QStringLiteral("fileName"), QFileInfo(path).fileName());
+            QFile imageFile(path);
+            if (!path.isEmpty() && imageFile.open(QIODevice::ReadOnly)) image.insert(QStringLiteral("data"), QString::fromLatin1(imageFile.readAll().toBase64()));
+            images.insert(imageNames.at(i), image);
+        }
+        QJsonObject object; object.insert(QStringLiteral("scoutThemeVersion"), 2); object.insert(QStringLiteral("name"), name); object.insert(QStringLiteral("fontFamily"), font->currentFont().family()); object.insert(QStringLiteral("quoteFontFamily"), quoteFont->currentFont().family()); object.insert(QStringLiteral("fontSize"), fontSize->value()); object.insert(QStringLiteral("quoteFontSize"), quoteFontSize->value()); object.insert(QStringLiteral("modes"), modes); object.insert(QStringLiteral("images"), images);
         QFile file(path);
         if (!file.open(QIODevice::WriteOnly) || file.write(QJsonDocument(object).toJson(QJsonDocument::Indented)) < 0) QMessageBox::warning(&dialog, tr("Theme export failed"), tr("Scout could not write that theme file."));
     });
@@ -2058,6 +2200,18 @@ void MainWindow::customizeTheme()
         settings.setValue(QStringLiteral("appearance/themes/%1/fontSize").arg(selectedTheme), fontSize->value());
         settings.setValue(QStringLiteral("appearance/themes/%1/quoteFontSize").arg(selectedTheme), quoteFontSize->value());
         for (int i = 0; i < names.size(); ++i) settings.setValue(QStringLiteral("appearance/themes/%1/%2/%3").arg(selectedTheme, mode, names.at(i)), buttons.at(i)->property("themeColor"));
+        const auto imageRoot = QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)).filePath(QStringLiteral("themes/%1/images").arg(selectedTheme));
+        QDir().mkpath(imageRoot);
+        for (int i = 0; i < imageButtons.size(); ++i) {
+            const auto source = imageButtons.at(i)->property("themeImage").toString();
+            QString stored = source;
+            if (!source.isEmpty() && QFileInfo::exists(source)) {
+                const auto destination = QDir(imageRoot).filePath(QFileInfo(source).fileName());
+                if (QFileInfo(source).absoluteFilePath() != QFileInfo(destination).absoluteFilePath() && !QFileInfo::exists(destination)) QFile::copy(source, destination);
+                if (QFileInfo::exists(destination)) stored = destination;
+            }
+            settings.setValue(QStringLiteral("appearance/themes/%1/images/%2").arg(selectedTheme, imageNames.at(i)), stored);
+        }
     }
     settings.sync(); applyTheme(settings.value(QStringLiteral("appearance/darkMode"), false).toBool()); renderArticle();
 }
@@ -2228,6 +2382,97 @@ void MainWindow::fetchSelectedArticle()
     const auto &header = m_currentHeaders.at(row);
     setStatus(tr("Refreshing article %1…").arg(header.number));
     m_client->getArticle(m_currentGroup, header.number);
+}
+
+void MainWindow::openMessageId(const QString &messageId, bool forceRefresh)
+{
+    const auto normalized = normalizeMessageId(messageId);
+    if (!isValidMessageId(normalized)) {
+        QMessageBox::information(this, tr("Invalid Message-ID"), tr("That is not a valid Message-ID."));
+        return;
+    }
+    if (!m_restoringNavigation && !m_currentArticle.header.messageId.isEmpty() && m_currentArticle.header.messageId != normalized) {
+        m_backHistory.append({m_currentGroup, m_currentArticle.header.messageId});
+        m_forwardHistory.clear();
+    }
+    Article cached;
+    QString cachedGroup;
+    const bool found = m_database->articleByMessageId(normalized, &cached, &cachedGroup);
+    if (found && !forceRefresh && !cached.body.isEmpty()) {
+        m_currentGroup = cachedGroup.isEmpty() ? m_currentGroup : cachedGroup;
+        cached.header.fields = normalizedArticleFields(cached.rawHeaders);
+        m_currentArticle = cached;
+        m_pendingArticleRow = -1;
+        renderArticle();
+        setStatus(tr("Opened cached article %1.").arg(normalized));
+        return;
+    }
+    m_pendingMessageId = normalized;
+    m_pendingDirectGroup = cachedGroup.isEmpty() ? m_currentGroup : cachedGroup;
+    m_pendingArticleRow = -1;
+    if (m_pendingDirectGroup.isEmpty()) {
+        QMessageBox::information(this, tr("Article Unavailable"), tr("Select a newsgroup before retrieving a Message-ID."));
+        return;
+    }
+    setStatus(forceRefresh ? tr("Retrieving article again…") : tr("Retrieving referenced article…"));
+    m_activity->setRange(0, 0);
+    m_client->getArticleByMessageId(m_pendingDirectGroup, normalized);
+}
+
+void MainWindow::finishDirectArticle(const Article &article)
+{
+    const auto id = normalizeMessageId(article.header.messageId.isEmpty() ? m_pendingMessageId : article.header.messageId);
+    if (!isValidMessageId(id)) { showError(tr("The server returned an article without a valid Message-ID.")); return; }
+    Article loaded = article;
+    loaded.header.messageId = id;
+    loaded.header.fields = normalizedArticleFields(loaded.rawHeaders);
+    m_database->saveDirectArticle(m_pendingDirectGroup, loaded);
+    m_database->saveBody(id, loaded.body);
+    m_currentGroup = m_pendingDirectGroup;
+    // Feed the retrieved overview into the existing merge/thread builder. A
+    // direct Message-ID fetch has no trustworthy group article number, so the
+    // normal database writer ignores number zero while the in-memory tree can
+    // still use the header to reconnect missing ancestors.
+    m_userSelectedGroup = true;
+    handleHeaders(m_pendingDirectGroup, {loaded.header});
+    m_currentArticle = loaded;
+    m_pendingArticleRow = -1;
+    m_pendingMessageId.clear();
+    m_pendingDirectGroup.clear();
+    renderArticle();
+    setStatus(tr("Article retrieved."));
+    m_activity->setRange(0, 1); m_activity->setValue(1);
+    m_tasks->insertRow(m_tasks->rowCount()); m_tasks->setItem(m_tasks->rowCount() - 1, 0, new QTableWidgetItem(tr("Referenced article"))); m_tasks->setItem(m_tasks->rowCount() - 1, 1, new QTableWidgetItem(tr("Complete"))); m_tasks->setItem(m_tasks->rowCount() - 1, 2, new QTableWidgetItem(id));
+}
+
+void MainWindow::jumpToMessageId()
+{
+    QString selected = m_reader ? m_reader->textCursor().selectedText() : QString();
+    const auto selectedIds = extractMessageIds(selected);
+    if (!selectedIds.isEmpty()) selected = selectedIds.first();
+    bool ok = false;
+    const auto input = QInputDialog::getText(this, tr("Jump to Message-ID"), tr("Message-ID:"), QLineEdit::Normal, selected, &ok);
+    if (ok) openMessageId(input);
+}
+
+void MainWindow::navigateBack()
+{
+    if (m_backHistory.isEmpty()) return;
+    if (!m_currentArticle.header.messageId.isEmpty()) m_forwardHistory.append({m_currentGroup, m_currentArticle.header.messageId});
+    const auto entry = m_backHistory.takeLast();
+    m_restoringNavigation = true;
+    openMessageId(entry.messageId);
+    m_restoringNavigation = false;
+}
+
+void MainWindow::navigateForward()
+{
+    if (m_forwardHistory.isEmpty()) return;
+    if (!m_currentArticle.header.messageId.isEmpty()) m_backHistory.append({m_currentGroup, m_currentArticle.header.messageId});
+    const auto entry = m_forwardHistory.takeLast();
+    m_restoringNavigation = true;
+    openMessageId(entry.messageId);
+    m_restoringNavigation = false;
 }
 
 void MainWindow::showTasks()
@@ -2410,6 +2655,38 @@ void MainWindow::retrieveAllGroupHeaders()
     m_activity->setRange(0, 0); setStatus(tr("Retrieving headers for %1…").arg(group));
     if (count == 0) m_client->getHeaders(group, 1, 0);
     else m_client->getHeaders(group, 0, count);
+}
+
+void MainWindow::sampleRecentHeaders()
+{
+    auto *item = m_groups->currentItem();
+    if (!item) return;
+    const auto group = item->data(0, Qt::UserRole).toString();
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Sample Recent Headers"));
+    auto *layout = new QVBoxLayout(&dialog);
+    layout->addWidget(new QLabel(tr("Retrieve headers for the selected newsgroup:"), &dialog));
+    auto *recent = new QRadioButton(tr("Most recent"), &dialog);
+    auto *count = new QSpinBox(&dialog); count->setRange(1, 1000000000); count->setValue(QSettings().value(QStringLiteral("reading/sampleCount"), 1000).toInt()); count->setSuffix(tr(" headers"));
+    auto *recentRow = new QHBoxLayout; recentRow->addWidget(recent); recentRow->addWidget(count); recentRow->addStretch(); layout->addLayout(recentRow);
+    auto *days = new QRadioButton(tr("Headers from the last"), &dialog);
+    auto *dayCount = new QSpinBox(&dialog); dayCount->setRange(1, 36500); dayCount->setValue(QSettings().value(QStringLiteral("reading/sampleDays"), 7).toInt()); dayCount->setSuffix(tr(" days"));
+    auto *daysRow = new QHBoxLayout; daysRow->addWidget(days); daysRow->addWidget(dayCount); daysRow->addStretch(); layout->addLayout(daysRow);
+    auto *all = new QRadioButton(tr("All available headers"), &dialog); layout->addWidget(all);
+    auto *updateRecord = new QCheckBox(tr("Update record of headers that have been retrieved"), &dialog); updateRecord->setChecked(QSettings().value(QStringLiteral("reading/updateRetrievalRecord"), true).toBool()); layout->addWidget(updateRecord);
+    const auto savedMode = QSettings().value(QStringLiteral("reading/sampleMode"), QStringLiteral("count")).toString();
+    recent->setChecked(savedMode == QStringLiteral("count")); days->setChecked(savedMode == QStringLiteral("days")); all->setChecked(savedMode == QStringLiteral("all"));
+    auto updateEnabled = [recent, days, count, dayCount] { count->setEnabled(recent->isChecked()); dayCount->setEnabled(days->isChecked()); };
+    connect(recent, &QRadioButton::toggled, &dialog, updateEnabled); connect(days, &QRadioButton::toggled, &dialog, updateEnabled); updateEnabled();
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel | QDialogButtonBox::Ok, &dialog); buttons->button(QDialogButtonBox::Ok)->setText(tr("Retrieve")); layout->addWidget(buttons); connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject); connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    if (dialog.exec() != QDialog::Accepted) return;
+    QSettings settings;
+    const QString mode = recent->isChecked() ? QStringLiteral("count") : days->isChecked() ? QStringLiteral("days") : QStringLiteral("all");
+    settings.setValue(QStringLiteral("reading/sampleMode"), mode); settings.setValue(QStringLiteral("reading/sampleCount"), count->value()); settings.setValue(QStringLiteral("reading/sampleDays"), dayCount->value()); settings.setValue(QStringLiteral("reading/updateRetrievalRecord"), updateRecord->isChecked()); settings.sync();
+    m_userSelectedGroup = true; m_currentGroup = group; m_recentSampleOnly = true; m_activity->setRange(0, 0);
+    if (mode == QStringLiteral("all")) { setStatus(tr("Retrieving all headers for %1…").arg(group)); m_client->getHeaders(group, 1, 0); }
+    else if (mode == QStringLiteral("days")) { setStatus(tr("Retrieving headers from the last %1 days for %2…").arg(dayCount->value()).arg(group)); m_client->getHeaders(group, 0, qMax(100, dayCount->value() * 500)); }
+    else { setStatus(tr("Retrieving the most recent %1 headers for %2…").arg(count->value()).arg(group)); m_client->getHeaders(group, 0, count->value()); }
 }
 
 void MainWindow::showHelpCenter()

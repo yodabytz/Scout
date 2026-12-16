@@ -2,6 +2,8 @@
 
 #include <QLoggingCategory>
 
+#include "core/article.h"
+
 Q_LOGGING_CATEGORY(scoutNntpLog, "scout.nntp")
 
 NntpClient::NntpClient(QObject *parent) : QObject(parent)
@@ -249,6 +251,10 @@ void NntpClient::startNextRequest()
         qCInfo(scoutNntpLog) << "Requesting POST permission" << request.post.size() << "bytes";
         m_socket.write("POST\r\n");
         m_requestTimer.start();
+    } else if (request.operation == Operation::ArticleByMessageId) {
+        m_group = request.group;
+        m_requestedFirst = 0; m_requestedLast = 0;
+        sendCommand("ARTICLE " + request.messageId.toUtf8(), Operation::ArticleByMessageId);
     } else {
         m_group = request.group;
         m_requestedFirst = request.first; m_requestedLast = request.last;
@@ -328,10 +334,21 @@ void NntpClient::getArticle(const QString &group, qint64 number)
     startNextRequest();
 }
 
+void NntpClient::getArticleByMessageId(const QString &group, const QString &messageId)
+{
+    const auto normalized = normalizeMessageId(messageId);
+    if (!isValidMessageId(normalized)) {
+        emit errorOccurred(QStringLiteral("Invalid Message-ID."));
+        return;
+    }
+    m_requests.enqueue(Request{Operation::ArticleByMessageId, group, 0, 0, 0, normalized});
+    startNextRequest();
+}
+
 void NntpClient::post(const QByteArray &article)
 {
     if (m_socket.state() != QAbstractSocket::ConnectedState) { emit errorOccurred(QStringLiteral("Not connected")); return; }
-    m_requests.enqueue(Request{Operation::Post, {}, 0, 0, 0, article});
+    m_requests.enqueue(Request{Operation::Post, {}, 0, 0, 0, {}, article});
     startNextRequest();
 }
 
@@ -347,7 +364,7 @@ void NntpClient::finishResponse(const QList<QByteArray> &lines)
         for (const auto &line : lines) { const auto header = parseOverviewLine(line); if (header.number == 0) ++invalid; else headers.append(header); }
         qCInfo(scoutNntpLog) << "Parsed XOVER headers" << headers.size() << "invalid" << invalid;
         emit headersReceived(m_group, headers);
-    } else if (m_operation == Operation::Article) {
+    } else if (m_operation == Operation::Article || m_operation == Operation::ArticleByMessageId) {
         Article article;
         bool inBody = false;
         for (const auto &line : lines) {
