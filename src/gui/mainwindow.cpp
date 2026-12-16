@@ -8,6 +8,7 @@
 
 #include <QApplication>
 #include <QDir>
+#include <QDirIterator>
 #include <QDateTime>
 #include <QColorDialog>
 #include <QDesktopServices>
@@ -2143,9 +2144,9 @@ void MainWindow::customizeTheme()
             unzip.start(QStringLiteral("unzip"), {QStringLiteral("-q"), QStringLiteral("-o"), path, QStringLiteral("-d"), extracted.path()});
 #endif
             if (!unzip.waitForFinished(15000) || unzip.exitStatus() != QProcess::NormalExit || unzip.exitCode() != 0) { QMessageBox::warning(&dialog, tr("Theme install failed"), tr("Scout could not extract that theme package.")); return; }
-            const auto jsonFiles = QDir(extracted.path()).entryInfoList({QStringLiteral("*.scout-theme.json"), QStringLiteral("*.json")}, QDir::Files | QDir::Readable, QDir::Name);
-            if (jsonFiles.isEmpty()) { QMessageBox::warning(&dialog, tr("Theme install failed"), tr("That package does not contain a Scout theme JSON file.")); return; }
-            themeJsonPath = jsonFiles.first().absoluteFilePath();
+            QDirIterator jsonFiles(extracted.path(), {QStringLiteral("*.scout-theme.json"), QStringLiteral("*.json")}, QDir::Files | QDir::Readable, QDirIterator::Subdirectories);
+            if (!jsonFiles.hasNext()) { QMessageBox::warning(&dialog, tr("Theme install failed"), tr("That package does not contain a Scout theme JSON file.")); return; }
+            themeJsonPath = jsonFiles.next();
         }
         QFile file(themeJsonPath);
         if (!file.open(QIODevice::ReadOnly)) { QMessageBox::warning(&dialog, tr("Theme install failed"), tr("Scout could not read that theme file.")); return; }
@@ -2168,7 +2169,7 @@ void MainWindow::customizeTheme()
         settings.setValue(QStringLiteral("appearance/themes/%1/fontSize").arg(name), object.value(QStringLiteral("fontSize")).toInt(12));
         settings.setValue(QStringLiteral("appearance/themes/%1/quoteFontSize").arg(name), object.value(QStringLiteral("quoteFontSize")).toInt(12));
         const auto importedImages = object.value(QStringLiteral("images")).toObject();
-        const QDir packageRoot(extracted.isValid() ? extracted.path() : QFileInfo(themeJsonPath).absolutePath());
+        const QDir packageRoot(QFileInfo(themeJsonPath).absolutePath());
         const auto imageRoot = QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)).filePath(QStringLiteral("themes/%1/images").arg(name));
         QDir().mkpath(imageRoot);
         for (const auto &imageName : imageNames) {
