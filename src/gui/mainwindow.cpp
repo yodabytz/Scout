@@ -1761,6 +1761,12 @@ void MainWindow::applyTheme(bool dark)
         themedPalette.setColor(QPalette::WindowText, QColor(foreground));
         themedPalette.setColor(QPalette::Highlight, selectionBackgroundColor);
         themedPalette.setColor(QPalette::HighlightedText, readableSelectionText);
+        // Clear view-local styles from the previous theme before installing
+        // the new global stylesheet. Otherwise Qt can retain an old border
+        // or splitter rule when themes are switched live.
+        m_articles->setStyleSheet(QString());
+        m_groups->setStyleSheet(QString());
+        m_reader->setStyleSheet(QString());
         m_articles->setPalette(themedPalette);
         m_groups->setPalette(themedPalette);
         // Do not set QTreeWidget::item color here. Per-row foreground brushes

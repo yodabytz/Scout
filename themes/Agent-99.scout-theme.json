@@ -19,7 +19,11 @@
       "quote3": "#800000",
       "quote4": "#800080",
       "border": "#808080",
-      "selectionText": "#ffffff"
+      "selectionText": "#ffffff",
+      "chromeBackground": "#dbe2ea",
+      "chromeText": "#17202a",
+      "chromeAccent": "#b8c7d8",
+      "chromeBorder": "#7b8794"
     },
     "dark": {
       "bodyText": "#e8edf2",
@@ -34,7 +38,11 @@
       "quote3": "#ffad9f",
       "quote4": "#d7b1ff",
       "border": "#6f7b87",
-      "selectionText": "#ffffff"
+      "selectionText": "#ffffff",
+      "chromeBackground": "#20252b",
+      "chromeText": "#e8edf2",
+      "chromeAccent": "#34404b",
+      "chromeBorder": "#6f7b87"
     }
   }
 }
