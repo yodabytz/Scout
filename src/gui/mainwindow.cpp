@@ -33,6 +33,7 @@
 #include <QProgressBar>
 #include <QProcess>
 #include <QTemporaryDir>
+#include <QTabWidget>
 #include <QPlainTextEdit>
 #include <QDialogButtonBox>
 #include <QFontComboBox>
@@ -2019,7 +2020,15 @@ void MainWindow::applyTheme(bool dark)
 void MainWindow::customizeTheme()
 {
     QDialog dialog(this); dialog.setWindowTitle(tr("Customize Theme"));
-    auto *form = new QFormLayout(&dialog);
+    auto *outer = new QVBoxLayout(&dialog);
+    auto *tabs = new QTabWidget(&dialog);
+    auto *generalPage = new QWidget(tabs); auto *generalForm = new QFormLayout(generalPage);
+    auto *colorsPage = new QWidget(tabs); auto *colorsForm = new QFormLayout(colorsPage);
+    auto *artworkPage = new QWidget(tabs); auto *artworkForm = new QFormLayout(artworkPage);
+    auto *filesPage = new QWidget(tabs); auto *filesForm = new QFormLayout(filesPage);
+    tabs->addTab(generalPage, tr("General")); tabs->addTab(colorsPage, tr("Colors"));
+    tabs->addTab(artworkPage, tr("Artwork")); tabs->addTab(filesPage, tr("Theme Files"));
+    outer->addWidget(tabs);
     auto *theme = new QComboBox(&dialog);
     QSettings settings;
     QStringList themeNames = settings.value(QStringLiteral("appearance/themeNames"), QStringList{QStringLiteral("Default")}).toStringList();
@@ -2028,11 +2037,11 @@ void MainWindow::customizeTheme()
     theme->setCurrentText(settings.value(QStringLiteral("appearance/themeName"), QStringLiteral("Default")).toString());
     auto *newTheme = new QPushButton(tr("New Theme…"), &dialog);
     auto *themeRow = new QWidget(&dialog); auto *themeLayout = new QHBoxLayout(themeRow); themeLayout->setContentsMargins(0, 0, 0, 0); themeLayout->addWidget(theme, 1); themeLayout->addWidget(newTheme);
-    form->addRow(tr("Theme:"), themeRow);
-    auto *font = new QFontComboBox(&dialog); font->setCurrentFont(QFont(QSettings().value(QStringLiteral("appearance/fontFamily"), QFontDatabase::systemFont(QFontDatabase::GeneralFont).family()).toString())); form->addRow(tr("Reading font:"), font);
-    auto *quoteFont = new QFontComboBox(&dialog); quoteFont->setCurrentFont(QFont(QSettings().value(QStringLiteral("appearance/quoteFontFamily"), QStringLiteral("Menlo")).toString())); form->addRow(tr("Quoted text font:"), quoteFont);
-    auto *fontSize = new QSpinBox(&dialog); fontSize->setRange(8, 36); fontSize->setSuffix(tr(" pt")); form->addRow(tr("Reading font size:"), fontSize);
-    auto *quoteFontSize = new QSpinBox(&dialog); quoteFontSize->setRange(8, 36); quoteFontSize->setSuffix(tr(" pt")); form->addRow(tr("Quoted text size:"), quoteFontSize);
+    generalForm->addRow(tr("Theme:"), themeRow);
+    auto *font = new QFontComboBox(generalPage); font->setCurrentFont(QFont(QSettings().value(QStringLiteral("appearance/fontFamily"), QFontDatabase::systemFont(QFontDatabase::GeneralFont).family()).toString())); generalForm->addRow(tr("Reading font:"), font);
+    auto *quoteFont = new QFontComboBox(generalPage); quoteFont->setCurrentFont(QFont(QSettings().value(QStringLiteral("appearance/quoteFontFamily"), QStringLiteral("Menlo")).toString())); generalForm->addRow(tr("Quoted text font:"), quoteFont);
+    auto *fontSize = new QSpinBox(generalPage); fontSize->setRange(8, 36); fontSize->setSuffix(tr(" pt")); generalForm->addRow(tr("Reading font size:"), fontSize);
+    auto *quoteFontSize = new QSpinBox(generalPage); quoteFontSize->setRange(8, 36); quoteFontSize->setSuffix(tr(" pt")); generalForm->addRow(tr("Quoted text size:"), quoteFontSize);
     const QString mode = QSettings().value(QStringLiteral("appearance/darkMode"), false).toBool() ? QStringLiteral("dark") : QStringLiteral("light");
     const QStringList names{QStringLiteral("bodyText"), QStringLiteral("bodyBackground"), QStringLiteral("alternateBackground"), QStringLiteral("headerText"), QStringLiteral("headerLabel"), QStringLiteral("headerValue"), QStringLiteral("headerEmail"), QStringLiteral("quote1"), QStringLiteral("quote2"), QStringLiteral("quote3"), QStringLiteral("quote4"), QStringLiteral("border"), QStringLiteral("selectionText"), QStringLiteral("chromeBackground"), QStringLiteral("chromeText"), QStringLiteral("chromeAccent"), QStringLiteral("chromeBorder")};
     const QStringList labels{tr("Body text:"), tr("Body background:"), tr("Alternate row background:"), tr("Header text:"), tr("Header labels:"), tr("Header values:"), tr("Email addresses:"), tr("Quote level 1:"), tr("Quote level 2:"), tr("Quote level 3:"), tr("Quote level 4:"), tr("Borders:"), tr("Selected text:"), tr("Toolbar and menu background:"), tr("Toolbar and menu text:"), tr("Toolbar selection:"), tr("Toolbar and menu borders:")};
@@ -2089,7 +2098,7 @@ void MainWindow::customizeTheme()
             QObject::connect(buttons, &QDialogButtonBox::rejected, &colorDialog, &QDialog::reject);
             if (colorDialog.exec() == QDialog::Accepted) updateButton(QColor(hex->text().trimmed()));
         });
-        form->addRow(labels.at(i), button); buttons << button;
+        colorsForm->addRow(labels.at(i), button); buttons << button;
     }
     const QStringList imageNames{QStringLiteral("toolbar"), QStringLiteral("groupPane"), QStringLiteral("articlePane"), QStringLiteral("articleHeader"), QStringLiteral("groupHeader"), QStringLiteral("articleListHeader"), QStringLiteral("statusBar"), QStringLiteral("borders"), QStringLiteral("icon-connect"), QStringLiteral("icon-settings"), QStringLiteral("icon-download"), QStringLiteral("icon-refetch"), QStringLiteral("icon-compose"), QStringLiteral("icon-reply"), QStringLiteral("icon-post"), QStringLiteral("icon-tasks")};
     const QStringList imageLabels{tr("Toolbar background:"), tr("Group pane background:"), tr("Article pane background:"), tr("Article header background:"), tr("Group column header:"), tr("Article column header:"), tr("Status bar background:"), tr("Border image:"), tr("Connect icon:"), tr("Settings icon:"), tr("Fetch icon:"), tr("Refetch icon:"), tr("Compose icon:"), tr("Follow-up icon:"), tr("Email reply icon:"), tr("Tasks icon:")};
@@ -2102,7 +2111,7 @@ void MainWindow::customizeTheme()
             const auto path = QFileDialog::getOpenFileName(&dialog, QObject::tr("Choose Theme Image"), {}, QObject::tr("Images (*.png *.jpg *.jpeg *.bmp *.svg)"));
             if (!path.isEmpty()) { button->setProperty("themeImage", path); button->setText(QFileInfo(path).fileName()); }
         });
-        form->addRow(imageLabels.at(i), button); imageButtons.append(button);
+        artworkForm->addRow(imageLabels.at(i), button); imageButtons.append(button);
     }
     loadTheme();
     connect(theme, &QComboBox::currentTextChanged, &dialog, [loadTheme, theme, imageNames, imageButtons, &settings] {
@@ -2119,9 +2128,9 @@ void MainWindow::customizeTheme()
     });
     auto *importTheme = new QPushButton(tr("Install Theme…"), &dialog);
     auto *exportTheme = new QPushButton(tr("Export Theme…"), &dialog);
-    auto *themeFileRow = new QWidget(&dialog); auto *themeFileLayout = new QHBoxLayout(themeFileRow); themeFileLayout->setContentsMargins(0, 0, 0, 0); themeFileLayout->addWidget(importTheme); themeFileLayout->addWidget(exportTheme); themeFileLayout->addStretch(); form->addRow(tr("Theme files:"), themeFileRow);
+    auto *themeFileRow = new QWidget(filesPage); auto *themeFileLayout = new QHBoxLayout(themeFileRow); themeFileLayout->setContentsMargins(0, 0, 0, 0); themeFileLayout->addWidget(importTheme); themeFileLayout->addWidget(exportTheme); themeFileLayout->addStretch(); filesForm->addRow(tr("Theme files:"), themeFileRow);
     connect(importTheme, &QPushButton::clicked, &dialog, [&, loadTheme] {
-        const auto path = QFileDialog::getOpenFileName(&dialog, tr("Install Theme"), {}, tr("Scout themes (*.scout-theme.zip *.scout-theme.json *.json)"));
+        const auto path = QFileDialog::getOpenFileName(&dialog, tr("Install Theme"), {}, tr("Scout theme packages (*.zip *.scout-theme.zip);;Scout theme files (*.scout-theme.json *.json)"));
         if (path.isEmpty()) return;
         QString themeJsonPath = path;
         QTemporaryDir extracted;
@@ -2223,7 +2232,8 @@ void MainWindow::customizeTheme()
         QFile file(path);
         if (!file.open(QIODevice::WriteOnly) || file.write(QJsonDocument(object).toJson(QJsonDocument::Indented)) < 0) QMessageBox::warning(&dialog, tr("Theme export failed"), tr("Scout could not write that theme file."));
     });
-    auto *box = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog); form->addRow(box); connect(box, &QDialogButtonBox::accepted, &dialog, &QDialog::accept); connect(box, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    auto *box = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog); outer->addWidget(box); connect(box, &QDialogButtonBox::accepted, &dialog, &QDialog::accept); connect(box, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    dialog.resize(720, 520);
     if (dialog.exec() != QDialog::Accepted) return;
     const QString selectedTheme = theme->currentText();
     settings.setValue(QStringLiteral("appearance/themeNames"), themeNames);
