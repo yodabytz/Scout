@@ -1016,6 +1016,12 @@ void MainWindow::unsubscribeSelectedGroup()
 void MainWindow::updateGroupSubscriptionUi(QTreeWidgetItem *item)
 {
     if (!item) return;
+    // Updating a row can change its check state.  QTreeWidget emits
+    // itemChanged synchronously for that change; the subscription handler can
+    // remove an unsubscribed row from the subscriptions-only view.  Block the
+    // signal while repainting the row so this function never continues with a
+    // QTreeWidgetItem that its own update just deleted.
+    QSignalBlocker blockGroups(m_groups);
     const auto group = item->data(0, Qt::UserRole).toString();
     const bool subscribed = isSubscribed(group);
     auto flags = item->flags();
@@ -2348,7 +2354,18 @@ void MainWindow::markGroupRead()
     if (group == m_currentGroup) m_currentHeaders = headers;
     QSettings().setValue(serverSettingKey(QStringLiteral("promptRecent/%1").arg(group)), true);
     QSettings().setValue(serverSettingKey(QStringLiteral("onlyNew/%1").arg(group)), true);
-    updateGroupSubscriptionUi(item);
+    // The group list can be rebuilt while database/UI work is in progress.
+    // Never retain the original QTreeWidgetItem across that work; resolve the
+    // current row again by its stable group name before updating its count.
+    QTreeWidgetItem *currentItem = nullptr;
+    for (int row = 0; row < m_groups->topLevelItemCount(); ++row) {
+        auto *candidate = m_groups->topLevelItem(row);
+        if (candidate && candidate->data(0, Qt::UserRole).toString() == group) {
+            currentItem = candidate;
+            break;
+        }
+    }
+    if (currentItem) updateGroupSubscriptionUi(currentItem);
     if (group == m_currentGroup) {
         // Mark Read is an explicit catch-up action: clear the visible backlog
         // immediately. The next refresh repopulates only articles arriving
