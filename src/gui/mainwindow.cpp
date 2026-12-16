@@ -2436,6 +2436,7 @@ void MainWindow::composePost(const QString &initialGroup, const QString &initial
     editorTools->setToolButtonStyle(Qt::ToolButtonTextOnly);
     auto *emojiAction = editorTools->addAction(tr("Emoji"));
     auto *wrapAction = editorTools->addAction(tr("Reflow to 72 columns"));
+    auto *spellAction = editorTools->addAction(tr("Check Spelling"));
     auto *previewAction = editorTools->addAction(tr("Preview Markdown"));
     editorLayout->addWidget(editorTools);
     editorLayout->addWidget(body, 1);
@@ -2449,6 +2450,44 @@ void MainWindow::composePost(const QString &initialGroup, const QString &initial
         markdownPreview->setHtml(markdownToHtml(body->toPlainText()));
     });
     connect(previewAction, &QAction::triggered, &dialog, [editorTabs] { editorTabs->setCurrentIndex(1); });
+    connect(spellAction, &QAction::triggered, &dialog, [body, &dialog] {
+        QSettings spellSettings;
+        if (!spellSettings.value(QStringLiteral("writing/spellCheckEnabled"), true).toBool()) {
+            QMessageBox::information(&dialog, QObject::tr("Spell Checking Disabled"), QObject::tr("Enable offline spell checking in Server → Configure → Writing."));
+            return;
+        }
+        QString dictionaryPath = spellSettings.value(QStringLiteral("writing/dictionaryPath")).toString();
+        const QStringList candidates{dictionaryPath, QStringLiteral("/usr/share/hunspell/en_US.dic"), QStringLiteral("/usr/share/myspell/dicts/en_US.dic"), QStringLiteral("/usr/share/dict/words")};
+        QFile dictionary;
+        for (const auto &candidate : candidates) if (!candidate.isEmpty() && QFileInfo::exists(candidate)) { dictionary.setFileName(candidate); if (dictionary.open(QIODevice::ReadOnly | QIODevice::Text)) break; }
+        if (!dictionary.isOpen()) {
+            QMessageBox::information(&dialog, QObject::tr("No Local Dictionary"), QObject::tr("Choose a Hunspell .dic file in Server → Configure → Writing. No draft text was sent anywhere."));
+            return;
+        }
+        QSet<QString> words;
+        QTextStream stream(&dictionary);
+        bool first = true;
+        while (!stream.atEnd()) {
+            QString word = stream.readLine().trimmed();
+            if (first) { first = false; if (word.toInt() > 0) continue; }
+            const int slash = word.indexOf(QLatin1Char('/')); if (slash >= 0) word.truncate(slash);
+            if (!word.isEmpty()) words.insert(word.toLower());
+        }
+        QList<QTextEdit::ExtraSelection> selections;
+        const auto text = body->toPlainText();
+        const QRegularExpression wordExpression(QStringLiteral("\\b[\\p{L}][\\p{L}'-]{2,}\\b"));
+        auto match = wordExpression.globalMatch(text);
+        int unknown = 0;
+        while (match.hasNext()) {
+            const auto found = match.next();
+            const auto word = found.captured().toLower();
+            if (words.contains(word) || word.size() <= 2) continue;
+            QTextCursor cursor = body->textCursor(); cursor.setPosition(found.capturedStart()); cursor.setPosition(found.capturedEnd(), QTextCursor::KeepAnchor);
+            QTextEdit::ExtraSelection selection; selection.cursor = cursor; selection.format.setUnderlineStyle(QTextCharFormat::SpellCheckUnderline); selection.format.setUnderlineColor(Qt::red); selections.append(selection); ++unknown;
+        }
+        body->setExtraSelections(selections);
+        QMessageBox::information(&dialog, QObject::tr("Spell Check"), unknown == 0 ? QObject::tr("No possible spelling errors found.") : QObject::tr("%1 possible spelling error(s) marked in red. This offline checker does not send your draft anywhere.").arg(unknown));
+    });
     connect(emojiAction, &QAction::triggered, &dialog, [body, &dialog] {
         QDialog picker(&dialog);
         picker.setWindowTitle(QObject::tr("Insert Emoji"));

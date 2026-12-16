@@ -19,6 +19,9 @@
 #include <QComboBox>
 #include <QHeaderView>
 #include <QTableWidget>
+#include <QFileDialog>
+#include <QDesktopServices>
+#include <QUrl>
 
 SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent)
 {
@@ -82,17 +85,32 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent)
     auto *readingPage = new QWidget(this); auto *readingLayout = new QVBoxLayout(readingPage); readingLayout->addWidget(new QLabel(tr("Reading"), readingPage)); readingLayout->addWidget(new QLabel(tr("Header retrieval, threading and article appearance can be adjusted from the main View menu and toolbar."), readingPage)); readingLayout->addWidget(m_connectOnStartup); readingLayout->addStretch();
     auto *lookPage = new QWidget(this); auto *lookLayout = new QVBoxLayout(lookPage); lookLayout->addWidget(new QLabel(tr("Look & Feel"), lookPage)); lookLayout->addWidget(new QLabel(tr("Use View → Customize Theme to change fonts, quote colors, header colors and light/dark appearance."), lookPage)); lookLayout->addStretch();
     auto *postingPage = new QWidget(this); auto *postingLayout = new QVBoxLayout(postingPage); postingLayout->addWidget(new QLabel(tr("Posting"), postingPage)); postingLayout->addWidget(new QLabel(tr("Posting identities and server selection are managed on the Profiles and Servers pages."), postingPage)); postingLayout->addStretch();
+    auto *writingPage = new QWidget(this); auto *writingLayout = new QVBoxLayout(writingPage);
+    writingLayout->addWidget(new QLabel(tr("Writing Assistance"), writingPage));
+    m_spellCheckEnabled = new QCheckBox(tr("Enable offline spell checking in the composer"), writingPage);
+    m_dictionaryPath = new QLineEdit(writingPage);
+    m_dictionaryPath->setPlaceholderText(tr("Optional Hunspell .dic file; Scout also checks common system locations"));
+    auto *browseDictionary = new QPushButton(tr("Choose dictionary…"), writingPage);
+    auto *dictionaryRow = new QHBoxLayout; dictionaryRow->addWidget(m_dictionaryPath, 1); dictionaryRow->addWidget(browseDictionary);
+    writingLayout->addWidget(m_spellCheckEnabled); writingLayout->addWidget(new QLabel(tr("Dictionary:"), writingPage)); writingLayout->addLayout(dictionaryRow);
+    writingLayout->addWidget(new QLabel(tr("Scout checks locally and never uploads draft text for spellchecking. Grammarly’s former Text Editor SDK is discontinued; if the Grammarly desktop app supports Scout through accessibility, it can run alongside Scout."), writingPage));
+    auto *grammarlyStatus = new QGroupBox(tr("Grammarly"), writingPage); auto *grammarlyLayout = new QVBoxLayout(grammarlyStatus);
+    grammarlyLayout->addWidget(new QLabel(tr("Embedded Grammarly login is not available. The official inline SDK was discontinued. Use the Grammarly desktop app separately, or contact Grammarly/Superhuman for approved developer access."), grammarlyStatus));
+    auto *openGrammarly = new QPushButton(tr("Open Grammarly website"), grammarlyStatus); grammarlyLayout->addWidget(openGrammarly);
+    connect(openGrammarly, &QPushButton::clicked, this, [] { QDesktopServices::openUrl(QUrl(QStringLiteral("https://www.grammarly.com/"))); });
+    connect(browseDictionary, &QPushButton::clicked, this, [this] { const auto path = QFileDialog::getOpenFileName(this, tr("Choose Hunspell dictionary"), {}, tr("Dictionary files (*.dic);;All files (*)")); if (!path.isEmpty()) m_dictionaryPath->setText(path); });
+    writingLayout->addWidget(grammarlyStatus); writingLayout->addStretch();
     auto *advancedPage = new QWidget(this); auto *advancedLayout = new QVBoxLayout(advancedPage); advancedLayout->addWidget(new QLabel(tr("Advanced"), advancedPage)); advancedLayout->addWidget(new QLabel(tr("Connection diagnostics are available from Help → Open Log Folder."), advancedPage)); advancedLayout->addStretch();
 
-    m_sections = new QListWidget(this); m_sections->addItems({tr("Servers"), tr("Profiles"), tr("Reading"), tr("Look & Feel"), tr("Posting"), tr("Advanced")}); m_sections->setFixedWidth(125); m_sections->setCurrentRow(0);
-    m_pages = new QStackedWidget(this); m_pages->addWidget(serverPage); m_pages->addWidget(profilePage); m_pages->addWidget(readingPage); m_pages->addWidget(lookPage); m_pages->addWidget(postingPage); m_pages->addWidget(advancedPage);
+    m_sections = new QListWidget(this); m_sections->addItems({tr("Servers"), tr("Profiles"), tr("Reading"), tr("Look & Feel"), tr("Posting"), tr("Writing"), tr("Advanced")}); m_sections->setFixedWidth(125); m_sections->setCurrentRow(0);
+    m_pages = new QStackedWidget(this); m_pages->addWidget(serverPage); m_pages->addWidget(profilePage); m_pages->addWidget(readingPage); m_pages->addWidget(lookPage); m_pages->addWidget(postingPage); m_pages->addWidget(writingPage); m_pages->addWidget(advancedPage);
     connect(m_sections, &QListWidget::currentRowChanged, m_pages, &QStackedWidget::setCurrentIndex);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
     connect(buttons, &QDialogButtonBox::accepted, this, &SettingsDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
     auto *content = new QHBoxLayout; content->addWidget(m_sections); content->addWidget(m_pages, 1);
     auto *layout = new QVBoxLayout(this); layout->addLayout(content, 1); layout->addWidget(buttons);
-    QSettings settings; const QString active = settings.value(QStringLiteral("activeProfile"), QStringLiteral("Default")).toString();
+    QSettings settings; m_spellCheckEnabled->setChecked(settings.value(QStringLiteral("writing/spellCheckEnabled"), true).toBool()); m_dictionaryPath->setText(settings.value(QStringLiteral("writing/dictionaryPath")).toString()); const QString active = settings.value(QStringLiteral("activeProfile"), QStringLiteral("Default")).toString();
     refreshProfileList(); loadProfile(active);
     connect(m_savedProfiles, &QListWidget::currentTextChanged, this, [this](const QString &name) { if (name.isEmpty() || name == activeProfileName()) return; saveProfile(activeProfileName()); loadProfile(name); });
     connect(m_addProfile, &QPushButton::clicked, this, [this] { bool ok = false; const QString name = QInputDialog::getText(this, tr("New server profile"), tr("Profile name:"), QLineEdit::Normal, tr("New Server"), &ok).trimmed(); if (!ok || name.isEmpty()) return; saveProfile(activeProfileName()); QSettings settings; auto names = settings.value(QStringLiteral("profileNames"), QStringList{QStringLiteral("Default")}).toStringList(); if (!names.contains(name)) names << name; settings.setValue(QStringLiteral("profileNames"), names); settings.sync(); loadProfile(name); QSignalBlocker blocker(m_savedProfiles); refreshProfileList(); const auto matches = m_savedProfiles->findItems(name, Qt::MatchExactly); if (!matches.isEmpty()) m_savedProfiles->setCurrentItem(matches.first()); });
@@ -136,7 +154,7 @@ QString SettingsDialog::profileName() const { return m_profileName->text().trimm
 
 void SettingsDialog::accept()
 {
-    const QString name = profileName(); saveProfile(name); QSettings settings; QStringList names = settings.value(QStringLiteral("profileNames")).toStringList(); if (!names.contains(name)) names << name; settings.setValue(QStringLiteral("profileNames"), names); settings.setValue(QStringLiteral("activeProfile"), name); settings.sync();
+    const QString name = profileName(); saveProfile(name); QSettings settings; settings.setValue(QStringLiteral("writing/spellCheckEnabled"), m_spellCheckEnabled->isChecked()); settings.setValue(QStringLiteral("writing/dictionaryPath"), m_dictionaryPath->text().trimmed()); QStringList names = settings.value(QStringLiteral("profileNames")).toStringList(); if (!names.contains(name)) names << name; settings.setValue(QStringLiteral("profileNames"), names); settings.setValue(QStringLiteral("activeProfile"), name); settings.sync();
     QDialog::accept();
 }
 

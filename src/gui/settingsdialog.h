@@ -62,4 +62,6 @@ private:
     QCheckBox *m_connectOnStartup;
     QLineEdit *m_profileName;
     QTableWidget *m_customHeaders;
+    QCheckBox *m_spellCheckEnabled;
+    QLineEdit *m_dictionaryPath;
 };
