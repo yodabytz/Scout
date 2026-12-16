@@ -5,6 +5,7 @@
 #include "binaries/decoder.h"
 
 #include <QMainWindow>
+#include <QHash>
 
 class QTreeWidget;
 class QTreeWidgetItem;
@@ -22,6 +23,7 @@ class Database;
 class NntpClient;
 class SettingsDialog;
 class QTimer;
+class QAction;
 
 class MainWindow final : public QMainWindow {
     Q_OBJECT
@@ -144,6 +146,7 @@ private:
     int m_binaryQueueIndex = 0;
     int m_binaryRetryCount = 0;
     QString m_binaryGroup;
+    QHash<QString, QAction *> m_themeIconActions;
     QString m_pendingMessageId;
     QString m_pendingDirectGroup;
     struct NavigationEntry { QString group; QString messageId; };

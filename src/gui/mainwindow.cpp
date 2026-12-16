@@ -450,13 +450,13 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_database(new Da
     if (!m_database->open(dataDir + "/scout.sqlite", &error)) QMessageBox::critical(this, tr("Database Error"), error);
     loadScoreRules();
 
-    m_groups = new QTreeWidget; m_groups->setObjectName(QStringLiteral("groupsView")); m_groups->setColumnCount(2); m_groups->setHeaderLabels({tr("Newsgroups"), tr("Unread")}); m_groups->setMinimumWidth(250); m_groups->setUniformRowHeights(true); m_groups->header()->setStretchLastSection(false); m_groups->header()->setSectionResizeMode(0, QHeaderView::Stretch); m_groups->header()->setSectionResizeMode(1, QHeaderView::Fixed); m_groups->setColumnWidth(0, 205); m_groups->setColumnWidth(1, 65);
+    m_groups = new QTreeWidget; m_groups->setObjectName(QStringLiteral("groupsView")); m_groups->setColumnCount(2); m_groups->setHeaderLabels({tr("Newsgroups"), tr("Unread")}); m_groups->setMinimumWidth(250); m_groups->setUniformRowHeights(true); m_groups->header()->setObjectName(QStringLiteral("groupsHeader")); m_groups->header()->setStretchLastSection(false); m_groups->header()->setSectionResizeMode(0, QHeaderView::Stretch); m_groups->header()->setSectionResizeMode(1, QHeaderView::Fixed); m_groups->setColumnWidth(0, 205); m_groups->setColumnWidth(1, 65);
     m_groupSearch = new QLineEdit; m_groupSearch->setPlaceholderText(tr("Search all groups…")); m_groupSearch->setClearButtonEnabled(true);
     m_groupView = new QComboBox; m_groupView->addItems({tr("All groups"), tr("Subscriptions only")});
-    auto *groupPane = new QWidget; auto *groupLayout = new QVBoxLayout(groupPane); groupLayout->setContentsMargins(0, 0, 0, 0); groupLayout->addWidget(m_groupView); groupLayout->addWidget(m_groupSearch); groupLayout->addWidget(m_groups);
+    auto *groupPane = new QWidget; groupPane->setObjectName(QStringLiteral("groupPane")); auto *groupLayout = new QVBoxLayout(groupPane); groupLayout->setContentsMargins(0, 0, 0, 0); groupLayout->addWidget(m_groupView); groupLayout->addWidget(m_groupSearch); groupLayout->addWidget(m_groups);
     m_articles = new ArticleTreeWidget; m_articles->setObjectName(QStringLiteral("articlesView")); m_articles->setColumnCount(6); m_articles->setHeaderLabels({tr("Subject"), tr("Thread"), tr("Score"), tr("Author"), tr("Lines"), tr("Date")}); m_articles->setUniformRowHeights(true); m_articles->setIndentation(18); m_articles->setRootIsDecorated(true); m_articles->setItemsExpandable(true); m_articles->setExpandsOnDoubleClick(false); m_articles->setAlternatingRowColors(true); m_articles->setMinimumHeight(260);
     m_articles->setSelectionBehavior(QAbstractItemView::SelectRows); m_articles->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    m_articles->header()->setStretchLastSection(true); m_articles->header()->setSectionsMovable(true); m_articles->header()->setCascadingSectionResizes(false);
+    m_articles->header()->setObjectName(QStringLiteral("articlesHeader")); m_articles->header()->setStretchLastSection(true); m_articles->header()->setSectionsMovable(true); m_articles->header()->setCascadingSectionResizes(false);
     m_articles->header()->setSectionsClickable(true);
     for (int column = 0; column < m_articles->columnCount(); ++column) m_articles->header()->setSectionResizeMode(column, QHeaderView::Interactive);
     m_articles->setColumnWidth(0, 430); m_articles->setColumnWidth(1, 68); m_articles->setColumnWidth(2, 48); m_articles->setColumnWidth(3, 150); m_articles->setColumnWidth(4, 52); m_articles->setColumnWidth(5, 128);
@@ -493,7 +493,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_database(new Da
     m_articleMeta = new QLabel(tr("Select an article to read")); m_articleMeta->setObjectName(QStringLiteral("articleMeta")); m_articleMeta->setMinimumWidth(0); m_articleMeta->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     m_headerToggle = new QToolButton; m_headerToggle->setObjectName(QStringLiteral("headerToggle")); m_headerToggle->setText(tr("Headers")); m_headerToggle->setToolTip(tr("Show basic or all article headers")); m_headerToggle->setCheckable(true); m_headerToggle->setAutoRaise(true);
     articleHeaderLayout->addWidget(m_articleMeta, 1); articleHeaderLayout->addWidget(m_headerToggle);
-    auto *articlePane = new QWidget; auto *articleLayout = new QVBoxLayout(articlePane); articleLayout->setContentsMargins(0, 0, 0, 0); articleLayout->setSpacing(0); articleLayout->addWidget(articleHeader); articleLayout->addWidget(m_reader);
+    auto *articlePane = new QWidget; articlePane->setObjectName(QStringLiteral("articlePane")); auto *articleLayout = new QVBoxLayout(articlePane); articleLayout->setContentsMargins(0, 0, 0, 0); articleLayout->setSpacing(0); articleLayout->addWidget(articleHeader); articleLayout->addWidget(m_reader);
     m_articleSplitter = new QSplitter(Qt::Vertical); m_articleSplitter->addWidget(m_articles); m_articleSplitter->addWidget(articlePane); m_articleSplitter->setStretchFactor(1, 2);
     m_mainSplitter = new QSplitter; m_mainSplitter->addWidget(groupPane); m_mainSplitter->addWidget(m_articleSplitter); m_mainSplitter->setStretchFactor(1, 1);
     setCentralWidget(m_mainSplitter);
@@ -503,7 +503,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_database(new Da
     QWidget::setTabOrder(m_groups, m_articles);
     QWidget::setTabOrder(m_articles, m_reader);
     QWidget::setTabOrder(m_reader, m_groupSearch);
-    m_status = new QLabel(tr("Configure a server to begin.")); statusBar()->addWidget(m_status, 1);
+    statusBar()->setObjectName(QStringLiteral("scoutStatusBar")); m_status = new QLabel(tr("Configure a server to begin.")); statusBar()->addWidget(m_status, 1);
     m_activity = new QProgressBar; m_activity->setRange(0, 1); m_activity->setValue(0); m_activity->setTextVisible(false); m_activity->setFixedWidth(130); statusBar()->addPermanentWidget(m_activity);
     createMenus();
     auto *toolbar = addToolBar(tr("Reading")); toolbar->setMovable(true); toolbar->setFloatable(false); toolbar->setIconSize(QSize(18, 18)); toolbar->setToolButtonStyle(Qt::ToolButtonIconOnly); toolbar->setContentsMargins(2, 1, 2, 1); toolbar->setMinimumHeight(32);
@@ -512,7 +512,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_database(new Da
     auto addTool = [toolbar, this](QStyle::StandardPixmap icon, const QString &text, auto slot) {
         auto *action = toolbar->addAction(style()->standardIcon(icon), text, this, slot); action->setToolTip(text); return action;
     };
-    auto addAssetTool = [toolbar, this](const QString &asset, const QString &text, auto slot) { auto *action = toolbar->addAction(QIcon(QStringLiteral(":/icons/assets/icons/%1.png").arg(asset)), text, this, slot); action->setToolTip(text); return action; };
+    auto addAssetTool = [toolbar, this](const QString &asset, const QString &text, auto slot) { auto *action = toolbar->addAction(QIcon(QStringLiteral(":/icons/assets/icons/%1.png").arg(asset)), text, this, slot); action->setToolTip(text); m_themeIconActions.insert(asset, action); return action; };
     addAssetTool(QStringLiteral("connect"), tr("Connect"), &MainWindow::connectServer);
     addAssetTool(QStringLiteral("settings"), tr("Configure"), &MainWindow::configureServer);
     addAssetTool(QStringLiteral("download"), tr("Refresh Subscribed Headers"), &MainWindow::refreshSubscribedHeaders);
@@ -1942,11 +1942,24 @@ void MainWindow::applyTheme(bool dark)
         const auto articleImage = imagePath(QStringLiteral("articlePane"));
         const auto headerImage = imagePath(QStringLiteral("articleHeader"));
         const auto borderImage = imagePath(QStringLiteral("borders"));
+        const auto groupHeaderImage = imagePath(QStringLiteral("groupHeader"));
+        const auto articleListHeaderImage = imagePath(QStringLiteral("articleListHeader"));
+        const auto statusImage = imagePath(QStringLiteral("statusBar"));
         if (!toolbarImage.isEmpty()) style += QStringLiteral(" QToolBar#ReadingToolbar { border-image: url('%1') 0 0 0 0 stretch stretch; }").arg(toolbarImage);
-        if (!groupImage.isEmpty()) style += QStringLiteral(" QTreeWidget#groupsView { border-image: url('%1') 0 0 0 0 stretch stretch; }").arg(groupImage);
-        if (!articleImage.isEmpty()) style += QStringLiteral(" QTreeWidget#articlesView, QTextBrowser { border-image: url('%1') 0 0 0 0 stretch stretch; }").arg(articleImage);
+        if (!groupImage.isEmpty()) style += QStringLiteral(" QWidget#groupPane, QTreeWidget#groupsView { border-image: url('%1') 0 0 0 0 stretch stretch; }").arg(groupImage);
+        if (!articleImage.isEmpty()) style += QStringLiteral(" QWidget#articlePane, QTreeWidget#articlesView, QTextBrowser { border-image: url('%1') 0 0 0 0 stretch stretch; }").arg(articleImage);
         if (!headerImage.isEmpty()) style += QStringLiteral(" QWidget#articleHeader { border-image: url('%1') 0 0 0 0 stretch stretch; }").arg(headerImage);
+        if (!groupHeaderImage.isEmpty()) style += QStringLiteral(" QHeaderView#groupsHeader { border-image: url('%1') 0 0 0 0 stretch stretch; }").arg(groupHeaderImage);
+        if (!articleListHeaderImage.isEmpty()) style += QStringLiteral(" QHeaderView#articlesHeader { border-image: url('%1') 0 0 0 0 stretch stretch; }").arg(articleListHeaderImage);
+        if (!statusImage.isEmpty()) style += QStringLiteral(" QStatusBar#scoutStatusBar { border-image: url('%1') 0 0 0 0 stretch stretch; }").arg(statusImage);
         if (!borderImage.isEmpty()) style += QStringLiteral(" QMainWindow, QSplitter::handle, QHeaderView::section { border-image: url('%1') 1 1 1 1 stretch stretch; }").arg(borderImage);
+        for (auto it = m_themeIconActions.cbegin(); it != m_themeIconActions.cend(); ++it) {
+            const auto iconPath = imagePath(QStringLiteral("icon-%1").arg(it.key()));
+            it.value()->setIcon(iconPath.isEmpty() ? QIcon(QStringLiteral(":/icons/assets/icons/%1.png").arg(it.key())) : QIcon(iconPath));
+        }
+    } else {
+        for (auto it = m_themeIconActions.cbegin(); it != m_themeIconActions.cend(); ++it)
+            it.value()->setIcon(QIcon(QStringLiteral(":/icons/assets/icons/%1.png").arg(it.key())));
     }
     setStyleSheet(style);
     // Existing item brushes and native view palettes can otherwise remain
@@ -2076,8 +2089,8 @@ void MainWindow::customizeTheme()
         });
         form->addRow(labels.at(i), button); buttons << button;
     }
-    const QStringList imageNames{QStringLiteral("toolbar"), QStringLiteral("groupPane"), QStringLiteral("articlePane"), QStringLiteral("articleHeader"), QStringLiteral("borders")};
-    const QStringList imageLabels{tr("Toolbar image:"), tr("Group pane image:"), tr("Article pane image:"), tr("Article header image:"), tr("Border image:")};
+    const QStringList imageNames{QStringLiteral("toolbar"), QStringLiteral("groupPane"), QStringLiteral("articlePane"), QStringLiteral("articleHeader"), QStringLiteral("groupHeader"), QStringLiteral("articleListHeader"), QStringLiteral("statusBar"), QStringLiteral("borders"), QStringLiteral("icon-connect"), QStringLiteral("icon-settings"), QStringLiteral("icon-download"), QStringLiteral("icon-refetch"), QStringLiteral("icon-compose"), QStringLiteral("icon-reply"), QStringLiteral("icon-post"), QStringLiteral("icon-tasks")};
+    const QStringList imageLabels{tr("Toolbar background:"), tr("Group pane background:"), tr("Article pane background:"), tr("Article header background:"), tr("Group column header:"), tr("Article column header:"), tr("Status bar background:"), tr("Border image:"), tr("Connect icon:"), tr("Settings icon:"), tr("Fetch icon:"), tr("Refetch icon:"), tr("Compose icon:"), tr("Follow-up icon:"), tr("Email reply icon:"), tr("Tasks icon:")};
     QVector<QPushButton *> imageButtons;
     for (int i = 0; i < imageNames.size(); ++i) {
         auto *button = new QPushButton(&dialog);
@@ -2131,7 +2144,7 @@ void MainWindow::customizeTheme()
         const auto importedImages = object.value(QStringLiteral("images")).toObject();
         const auto imageRoot = QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)).filePath(QStringLiteral("themes/%1/images").arg(name));
         QDir().mkpath(imageRoot);
-        for (const auto &imageName : {QStringLiteral("toolbar"), QStringLiteral("groupPane"), QStringLiteral("articlePane"), QStringLiteral("articleHeader"), QStringLiteral("borders")}) {
+        for (const auto &imageName : imageNames) {
             const auto value = importedImages.value(imageName);
             QString storedPath = value.toString();
             if (value.isObject()) {
@@ -2704,7 +2717,7 @@ void MainWindow::showHelpCenter()
                      "<h2>Posting</h2><p><b>New Post</b> starts a new public article. <b>Follow Up</b> preserves Message-ID and References. <b>Reply by Email</b> is private and uses the configured mail handoff. Check the destination, identity, headers, quote introduction, and source preview before posting.</p>"
                      "<h2>MIME, images, and binaries</h2><p>Scout displays text/plain, inline images, MIME attachments, yEnc, and uuencode when complete and valid. Use the attachment controls to save decoded data. Multipart binaries may arrive out of order; Scout verifies size and CRC before reporting completion.</p>"
                      "<h2>Servers, TLS, and proxies</h2><p>Use implicit TLS on port 563 when supported. SOCKS5 proxies such as Tor normally use 127.0.0.1:9050; Scout reports proxy connection and TLS errors in the log. Credentials are stored per profile and server, not in exports. Use <b>Help → Open Log Folder</b> for diagnostics.</p>"
-                     "<h2>Themes</h2><p>Use <b>View → Customize Theme</b> to create named themes, edit colors, reading fonts, quote fonts, and font sizes. Use <b>Install Theme…</b> to load a <code>.scout-theme.json</code> file and <b>Export Theme…</b> to share the current theme. The built-in Default theme can always be selected to restore Scout's palette.</p>"
+                     "<h2>Themes</h2><p>Use <b>View → Customize Theme</b> to create named themes, edit colors, reading fonts, quote fonts, font sizes, pane/header/background images, border art, and toolbar icons. Image assets are copied into Scout's theme data when saved and are embedded when a theme is exported. Use <b>Install Theme…</b> to load a <code>.scout-theme.json</code> file and <b>Export Theme…</b> to share the current theme. The built-in Default theme can always be selected to restore Scout's palette.</p>"
                      "<h2>Troubleshooting</h2><p>If a group appears empty, select it and press <b>g</b>. If no new articles are available after marking it read, Scout offers a recent-header sample. If an article body fails, it remains unread. If a connection fails, check the server profile, port, TLS mode, proxy, certificate errors, and the redacted log.</p>"
                      "<p><b>Version:</b> %1</p>").arg(QCoreApplication::applicationVersion());
     help->setHtml(helpHtml);
