@@ -1013,6 +1013,9 @@ void MainWindow::updateGroupSubscriptionUi(QTreeWidgetItem *item)
     item->setTextAlignment(1, Qt::AlignRight | Qt::AlignVCenter);
     const bool dark = QSettings().value(QStringLiteral("appearance/darkMode"), false).toBool();
     const QString themeName = QSettings().value(QStringLiteral("appearance/themeName"), QStringLiteral("Default")).toString();
+    const auto groupTextValue = QSettings().value(QStringLiteral("appearance/themes/%1/%2/bodyText").arg(themeName, dark ? QStringLiteral("dark") : QStringLiteral("light")));
+    const QColor groupText = groupTextValue.canConvert<QColor>() ? groupTextValue.value<QColor>() : QColor(groupTextValue.toString());
+    if (themeName != QStringLiteral("Default") && groupText.isValid()) item->setForeground(0, groupText);
     const auto countValue = QSettings().value(QStringLiteral("appearance/themes/%1/%2/headerText").arg(themeName, dark ? QStringLiteral("dark") : QStringLiteral("light")));
     const QColor countColor = countValue.canConvert<QColor>() ? countValue.value<QColor>() : QColor(countValue.toString());
     item->setForeground(1, themeName != QStringLiteral("Default") && countColor.isValid() ? countColor : (dark ? QColor(QStringLiteral("#f2b84b")) : QColor(QStringLiteral("#a45a00"))));
