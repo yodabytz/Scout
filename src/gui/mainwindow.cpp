@@ -2144,9 +2144,12 @@ void MainWindow::customizeTheme()
             unzip.start(QStringLiteral("unzip"), {QStringLiteral("-q"), QStringLiteral("-o"), path, QStringLiteral("-d"), extracted.path()});
 #endif
             if (!unzip.waitForFinished(15000) || unzip.exitStatus() != QProcess::NormalExit || unzip.exitCode() != 0) { QMessageBox::warning(&dialog, tr("Theme install failed"), tr("Scout could not extract that theme package.")); return; }
-            QDirIterator jsonFiles(extracted.path(), {QStringLiteral("*.scout-theme.json"), QStringLiteral("*.json")}, QDir::Files | QDir::Readable, QDirIterator::Subdirectories);
-            if (!jsonFiles.hasNext()) { QMessageBox::warning(&dialog, tr("Theme install failed"), tr("That package does not contain a Scout theme JSON file.")); return; }
-            themeJsonPath = jsonFiles.next();
+            QDirIterator jsonFiles(extracted.path(), QDir::Files | QDir::Readable, QDirIterator::Subdirectories);
+            while (jsonFiles.hasNext()) {
+                const auto candidate = jsonFiles.next();
+                if (candidate.endsWith(QStringLiteral(".scout-theme.json"), Qt::CaseInsensitive) || candidate.endsWith(QStringLiteral(".json"), Qt::CaseInsensitive)) { themeJsonPath = candidate; break; }
+            }
+            if (themeJsonPath == path) { QMessageBox::warning(&dialog, tr("Theme install failed"), tr("That package does not contain a Scout theme JSON file.")); return; }
         }
         QFile file(themeJsonPath);
         if (!file.open(QIODevice::ReadOnly)) { QMessageBox::warning(&dialog, tr("Theme install failed"), tr("Scout could not read that theme file.")); return; }
