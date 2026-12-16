@@ -31,6 +31,8 @@
 #include <QCryptographicHash>
 #include <QDockWidget>
 #include <QProgressBar>
+#include <QProcess>
+#include <QTemporaryDir>
 #include <QPlainTextEdit>
 #include <QDialogButtonBox>
 #include <QFontComboBox>
@@ -2119,9 +2121,24 @@ void MainWindow::customizeTheme()
     auto *exportTheme = new QPushButton(tr("Export Theme…"), &dialog);
     auto *themeFileRow = new QWidget(&dialog); auto *themeFileLayout = new QHBoxLayout(themeFileRow); themeFileLayout->setContentsMargins(0, 0, 0, 0); themeFileLayout->addWidget(importTheme); themeFileLayout->addWidget(exportTheme); themeFileLayout->addStretch(); form->addRow(tr("Theme files:"), themeFileRow);
     connect(importTheme, &QPushButton::clicked, &dialog, [&, loadTheme] {
-        const auto path = QFileDialog::getOpenFileName(&dialog, tr("Install Theme"), {}, tr("Scout themes (*.scout-theme.json *.json)"));
+        const auto path = QFileDialog::getOpenFileName(&dialog, tr("Install Theme"), {}, tr("Scout themes (*.scout-theme.zip *.scout-theme.json *.json)"));
         if (path.isEmpty()) return;
-        QFile file(path);
+        QString themeJsonPath = path;
+        QTemporaryDir extracted;
+        if (path.endsWith(QStringLiteral(".zip"), Qt::CaseInsensitive)) {
+            if (!extracted.isValid()) { QMessageBox::warning(&dialog, tr("Theme install failed"), tr("Scout could not create a temporary extraction directory.")); return; }
+            QProcess unzip;
+#ifdef Q_OS_WIN
+            unzip.start(QStringLiteral("powershell.exe"), {QStringLiteral("-NoProfile"), QStringLiteral("-NonInteractive"), QStringLiteral("-Command"), QStringLiteral("Expand-Archive -LiteralPath '%1' -DestinationPath '%2' -Force").arg(QDir::toNativeSeparators(path), QDir::toNativeSeparators(extracted.path()))});
+#else
+            unzip.start(QStringLiteral("unzip"), {QStringLiteral("-q"), QStringLiteral("-o"), path, QStringLiteral("-d"), extracted.path()});
+#endif
+            if (!unzip.waitForFinished(15000) || unzip.exitStatus() != QProcess::NormalExit || unzip.exitCode() != 0) { QMessageBox::warning(&dialog, tr("Theme install failed"), tr("Scout could not extract that theme package.")); return; }
+            const auto jsonFiles = QDir(extracted.path()).entryInfoList({QStringLiteral("*.scout-theme.json"), QStringLiteral("*.json")}, QDir::Files | QDir::Readable, QDir::Name);
+            if (jsonFiles.isEmpty()) { QMessageBox::warning(&dialog, tr("Theme install failed"), tr("That package does not contain a Scout theme JSON file.")); return; }
+            themeJsonPath = jsonFiles.first().absoluteFilePath();
+        }
+        QFile file(themeJsonPath);
         if (!file.open(QIODevice::ReadOnly)) { QMessageBox::warning(&dialog, tr("Theme install failed"), tr("Scout could not read that theme file.")); return; }
         QJsonParseError error;
         const auto document = QJsonDocument::fromJson(file.readAll(), &error);
@@ -2142,6 +2159,7 @@ void MainWindow::customizeTheme()
         settings.setValue(QStringLiteral("appearance/themes/%1/fontSize").arg(name), object.value(QStringLiteral("fontSize")).toInt(12));
         settings.setValue(QStringLiteral("appearance/themes/%1/quoteFontSize").arg(name), object.value(QStringLiteral("quoteFontSize")).toInt(12));
         const auto importedImages = object.value(QStringLiteral("images")).toObject();
+        const QDir packageRoot(extracted.isValid() ? extracted.path() : QFileInfo(themeJsonPath).absolutePath());
         const auto imageRoot = QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)).filePath(QStringLiteral("themes/%1/images").arg(name));
         QDir().mkpath(imageRoot);
         for (const auto &imageName : imageNames) {
@@ -2155,6 +2173,12 @@ void MainWindow::customizeTheme()
                     storedPath = QDir(imageRoot).filePath(fileName);
                     QSaveFile imageFile(storedPath);
                     if (imageFile.open(QIODevice::WriteOnly) && imageFile.write(data) == data.size()) imageFile.commit();
+                }
+            }
+            if (storedPath.isEmpty() && extracted.isValid()) {
+                for (const auto &modeName : {QStringLiteral("light"), QStringLiteral("dark")}) {
+                    const auto candidate = packageRoot.filePath(QStringLiteral("%1/%2.png").arg(modeName, imageName));
+                    if (QFileInfo::exists(candidate)) { storedPath = QDir(imageRoot).filePath(QFileInfo(candidate).fileName()); QFile::copy(candidate, storedPath); break; }
                 }
             }
             settings.setValue(QStringLiteral("appearance/themes/%1/images/%2").arg(name, imageName), storedPath);
