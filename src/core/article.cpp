@@ -66,6 +66,31 @@ QString quoteText(const QString &text, const QString &prefix)
     return quoted.join('\n');
 }
 
+QString wrapTextAtColumns(const QString &text, int columns)
+{
+    if (columns < 1) return text;
+    const auto normalized = text.toUtf8().replace("\r\n", "\n").replace('\r', '\n');
+    const auto inputLines = QString::fromUtf8(normalized).split(QLatin1Char('\n'));
+    QStringList output;
+    for (QString line : inputLines) {
+        if (line.isEmpty() || line.startsWith(QLatin1Char('>')) || line == QStringLiteral("-- ")) {
+            output.append(line);
+            continue;
+        }
+        while (line.size() > columns) {
+            int cut = qMin(columns, line.size() - 1);
+            while (cut > 0 && !line.at(cut).isSpace()) --cut;
+            // A single URL, identifier, or other unbroken token is kept
+            // intact. Splitting it would corrupt the transmitted content.
+            if (cut == 0) break;
+            output.append(line.left(cut).trimmed());
+            line = line.mid(cut).trimmed();
+        }
+        output.append(line);
+    }
+    return output.join(QLatin1Char('\n'));
+}
+
 bool isValidMessageId(const QString &value)
 {
     const auto normalized = normalizeMessageId(value);

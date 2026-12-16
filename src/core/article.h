@@ -29,6 +29,7 @@ struct Article {
 QString decodeHeaderValue(const QByteArray &value);
 ArticleHeader parseOverviewLine(const QByteArray &line);
 QString quoteText(const QString &text, const QString &prefix = "> ");
+QString wrapTextAtColumns(const QString &text, int columns = 72);
 bool isValidMessageId(const QString &value);
 QString normalizeMessageId(const QString &value);
 QStringList extractMessageIds(const QString &value);

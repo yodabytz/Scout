@@ -3062,7 +3062,10 @@ void MainWindow::composePost(const QString &initialGroup, const QString &initial
         settings.endArray();
 
         const auto from = realName.isEmpty() ? address : QStringLiteral("%1 <%2>").arg(realName, address);
-        QString bodyText = body->toPlainText();
+        // QTextEdit's fixed-column mode is visual only. Apply the same
+        // formatter to the transmitted article so pasted or recovered drafts
+        // also wrap at 72 columns, always at whitespace and never mid-word.
+        QString bodyText = wrapTextAtColumns(body->toPlainText(), 72);
         const auto signature = settings.value(prefix + QStringLiteral("profile/signature")).toString();
         if (!signature.trimmed().isEmpty()) {
             if (!bodyText.isEmpty() && !bodyText.endsWith(QLatin1Char('\n'))) bodyText += QLatin1Char('\n');

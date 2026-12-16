@@ -26,6 +26,13 @@ private slots:
     }
 
     void quotesText() { QCOMPARE(quoteText("one\ntwo"), QStringLiteral("> one\n> two")); }
+
+    void wrapsAtWordBoundaries() {
+        const auto result = wrapTextAtColumns(QStringLiteral("one two three four five six seven eight nine ten"), 20);
+        for (const auto &line : result.split(QLatin1Char('\n'))) QVERIFY(line.size() <= 20);
+        QVERIFY(!result.contains(QStringLiteral("on\ne")));
+        QCOMPARE(wrapTextAtColumns(QStringLiteral("https://example.invalid/a/very-long-unbroken-url"), 20), QStringLiteral("https://example.invalid/a/very-long-unbroken-url"));
+    }
 };
 
 QTEST_MAIN(ArticleTest)
