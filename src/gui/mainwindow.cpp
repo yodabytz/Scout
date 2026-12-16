@@ -87,6 +87,15 @@ QString stripQuotedSignature(const QString &body)
     return normalized;
 }
 
+QColor readArticleColor(const QColor &bodyText, bool dark)
+{
+    // Read rows should be visibly de-emphasized without inheriting a theme's
+    // hue (which made some dark green and purple themes look unreadable).
+    // Use a neutral gray with enough contrast for the active surface.
+    const int lightness = dark ? 62 : 48;
+    return QColor::fromHsl(0, 0, lightness * 255 / 100);
+}
+
 QString linkifyEscapedText(const QString &escaped)
 {
     static const QRegularExpression urlPattern(
@@ -1443,8 +1452,13 @@ void MainWindow::markArticleRead(int row)
     std::function<void(QTreeWidgetItem *)> update = [&](QTreeWidgetItem *item) {
         if (item->data(0, Qt::UserRole).toInt() == row) {
             const bool dark = QSettings().value(QStringLiteral("appearance/darkMode"), false).toBool();
-            item->setForeground(0, dark ? QColor(QStringLiteral("#a7b3bf")) : QColor(QStringLiteral("#6b7885")));
-            item->setForeground(2, dark ? QColor(QStringLiteral("#a7b3bf")) : QColor(QStringLiteral("#6b7885")));
+            const bool themeDark = QSettings().value(QStringLiteral("appearance/darkMode"), false).toBool();
+            const QString themeName = QSettings().value(QStringLiteral("appearance/themeName"), QStringLiteral("Default")).toString();
+            const QString mode = themeDark ? QStringLiteral("dark") : QStringLiteral("light");
+            const QVariant value = QSettings().value(QStringLiteral("appearance/themes/%1/%2/bodyText").arg(themeName, mode));
+            const QColor bodyText = value.canConvert<QColor>() ? value.value<QColor>() : QColor(value.toString());
+            const QColor rowText = readArticleColor(bodyText, themeDark);
+            for (int column = 0; column < m_articles->columnCount(); ++column) item->setForeground(column, rowText);
             updateThreadMarker(item);
             return;
         }
@@ -1745,7 +1759,10 @@ void MainWindow::applyTheme(bool dark)
         themedPalette.setColor(QPalette::HighlightedText, readableSelectionText);
         m_articles->setPalette(themedPalette);
         m_groups->setPalette(themedPalette);
-        style += QStringLiteral(" QMainWindow, QToolBar, QMenuBar { background:%1; color:%2; } QMenuBar::item, QMenu, QMenu::item { color:%2; } QMenu { background:%1; border:1px solid %4; } QMenu::item:selected { background:%3; color:%6; } QToolButton, QLabel#articleMeta { color:%2; } QHeaderView::section { background:%1; color:%2; border-color:%4; } QTreeWidget, QTableWidget { background:%7; alternate-background-color:%5; } QTreeWidget::item, QTableWidget::item { color:%8; } QTreeWidget::item { border-bottom:1px solid %9; } QTreeWidget::item:selected, QTableWidget::item:selected { background:%3; color:%6; } QComboBox, QComboBox QAbstractItemView, QTextBrowser, QTextEdit, QLineEdit { background:%7; color:%8; selection-background-color:%3; selection-color:%6; } QWidget#articleHeader { background:%1; border-color:%4; } QStatusBar, QStatusBar QLabel { background:%1; color:%2; } QSplitter::handle { background:%4; }").arg(chromeBackground, chromeText, chromeAccent, chromeBorder, alternate, readableSelectionTextName, background, foreground, border);
+        // Do not set QTreeWidget::item color here. Per-row foreground brushes
+        // carry read/unread state and a stylesheet color overrides them on
+        // several Qt platform styles.
+        style += QStringLiteral(" QMainWindow, QToolBar, QMenuBar { background:%1; color:%2; } QMenuBar::item, QMenu, QMenu::item { color:%2; } QMenu { background:%1; border:1px solid %4; } QMenu::item:selected { background:%3; color:%6; } QToolButton, QLabel#articleMeta { color:%2; } QHeaderView::section { background:%1; color:%2; border-color:%4; } QTreeWidget, QTableWidget { background:%7; alternate-background-color:%5; } QTreeWidget::item { border-bottom:1px solid %9; } QTreeWidget::item:selected, QTableWidget::item:selected { background:%3; color:%6; } QComboBox, QComboBox QAbstractItemView, QTextBrowser, QTextEdit, QLineEdit { background:%7; color:%8; selection-background-color:%3; selection-color:%6; } QWidget#articleHeader { background:%1; border-color:%4; } QStatusBar, QStatusBar QLabel { background:%1; color:%2; } QSplitter::handle { background:%4; }").arg(chromeBackground, chromeText, chromeAccent, chromeBorder, alternate, readableSelectionTextName, background, foreground, border);
     } else {
         // Explicitly replace view-local palettes and any view-local style
         // state. macOS keeps resolved palette roles on QTreeWidget after a
@@ -1790,13 +1807,14 @@ void MainWindow::applyTheme(bool dark)
         const QColor color = value.canConvert<QColor>() ? value.value<QColor>() : QColor(value.toString());
         return color.isValid() ? color : fallback;
     };
-    const QColor themedText = readThemeColor(QStringLiteral("bodyText"), activeMode == QStringLiteral("dark") ? QColor(QStringLiteral("#e7edf3")) : QColor(QStringLiteral("#23313d")));
+    const bool themeDark = activeMode == QStringLiteral("dark");
+    const QColor themedText = readThemeColor(QStringLiteral("bodyText"), themeDark ? QColor(QStringLiteral("#e7edf3")) : QColor(QStringLiteral("#23313d")));
     const QColor themedEmail = readThemeColor(QStringLiteral("headerEmail"), activeMode == QStringLiteral("dark") ? QColor(QStringLiteral("#91b8dc")) : QColor(QStringLiteral("#356f9f")));
     std::function<void(QTreeWidgetItem *)> repaintRows = [&](QTreeWidgetItem *item) {
         if (!item) return;
         const int articleIndex = item->data(0, Qt::UserRole).toInt();
         const bool read = articleIndex >= 0 && articleIndex < m_currentHeaders.size() && m_currentHeaders.at(articleIndex).read;
-        const QColor rowText = read ? themedText.darker(activeMode == QStringLiteral("dark") ? 145 : 125) : themedText;
+        const QColor rowText = read ? readArticleColor(themedText, themeDark) : themedText;
         item->setForeground(0, rowText);
         item->setForeground(1, read ? rowText : themedEmail);
         item->setForeground(2, read ? rowText : themedEmail);

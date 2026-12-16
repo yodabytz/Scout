@@ -1,5 +1,10 @@
 # Scout TODO
 
+- [ ] Theme quality: every bundled and imported theme must define intentional light and dark palettes for panes, text, headers, selection, alternation, chrome, and borders; never reuse a dark surface as a light-mode fallback.
+- [ ] Next theme-system increment: let theme packages include optional image assets and custom menu/toolbar icons, with validated paths, light/dark variants, high-DPI support, and built-in icon fallbacks when an asset is missing.
+- [ ] 0.1.3 theme chrome separation: keep pane colors independent from toolbar, menu, status-bar, splitter, article-header, and column-header colors; expose these optional chrome colors in theme import/export and the editor.
+- [x] 0.1.3: After the server confirms a post was successfully sent, show `Sent` as the final status in the status bar. Do not show `Sent` for failed or canceled posts.
+- [ ] 0.1.3: Give each posting profile its own signature and a larger multiline editor. Allow users to type or paste longer signatures and preserve line breaks and blank lines when saving and reopening them. When composing a post, insert only the selected profile's signature; a profile with no signature should not inherit another profile's.
 - [ ] Composer/editor UX: add offline/local spell checking with no subscription or hosted service requirement. Follow the Mintaro pattern of a focused editor with a compact, discoverable toolbar rather than a crowded button row. Add an emoji button that opens a searchable, categorized picker and inserts Unicode at the cursor while preserving the selection and undo history. Keep plain-text NNTP output, drafts, quoting, signatures, and line wrapping intact.
 - [ ] Optional Grammarly integration: allow users to connect an existing Grammarly account only if Grammarly provides an approved desktop/API integration. Keep it strictly opt-in, isolate it behind a provider adapter, disclose that draft text may leave Scout, never require it for composing, and provide a clear disconnect/disable action. Do not automate a website login, scrape Grammarly, or store Grammarly credentials in Scout.
 - [x] Follow-ups: strip the quoted original post's signature before inserting quoted text, while preserving the follow-up author's own signature handling.
@@ -11,3 +16,4 @@
 - [ ] Fix Windows RootBadger article loading and capture the failing NNTP response in the log.
 - [ ] Build and natively verify the Apple Silicon macOS package.
 - [ ] Build and verify the Catalina Intel package with a Catalina-compatible Qt toolchain.
+- [ ] Windows installer branding: rebuild the wizard logo assets with contain-fit scaling and safe padding so the complete Scout logo is visible on both sides; verify the Inno Setup wizard at its supported DPI/scaling modes before the next installer release.
