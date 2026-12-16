@@ -514,6 +514,10 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_database(new Da
         updateGroupSubscriptionUi(item);
         item->setText(0, groupLabel(group));
         setStatus(checked ? tr("Subscribed to %1").arg(group) : tr("Unsubscribed from %1").arg(group));
+        if (!checked && m_groupView->currentIndex() == 1) {
+            const int row = m_groups->indexOfTopLevelItem(item);
+            if (row >= 0) delete m_groups->takeTopLevelItem(row);
+        }
     });
     auto *getShortcut = new QShortcut(QKeySequence(QStringLiteral("g")), this); getShortcut->setContext(Qt::WidgetWithChildrenShortcut); connect(getShortcut, &QShortcut::activated, this, [this] { if (qobject_cast<QLineEdit *>(qApp->focusWidget()) || qobject_cast<QTextEdit *>(qApp->focusWidget())) return; getNewSelectedGroupHeaders(); });
     auto *catchUpShortcut = new QShortcut(QKeySequence(QStringLiteral("c")), this); catchUpShortcut->setContext(Qt::WidgetWithChildrenShortcut); connect(catchUpShortcut, &QShortcut::activated, this, [this] { if (qobject_cast<QLineEdit *>(qApp->focusWidget()) || qobject_cast<QTextEdit *>(qApp->focusWidget())) return; markGroupRead(); });
