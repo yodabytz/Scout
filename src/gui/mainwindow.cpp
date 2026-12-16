@@ -1964,7 +1964,7 @@ void MainWindow::applyTheme(bool dark)
         // resized; this keeps the bevel and highlights visually consistent.
         if (!groupHeaderImage.isEmpty()) style += QStringLiteral(" QHeaderView#groupsHeader { border-image: url('%1') 0 0 0 0 repeat stretch; }").arg(groupHeaderImage);
         if (!articleListHeaderImage.isEmpty()) style += QStringLiteral(" QHeaderView#articlesHeader { border-image: url('%1') 0 0 0 0 repeat stretch; }").arg(articleListHeaderImage);
-        style += QStringLiteral(" QHeaderView#articlesHeader { border-top: 2px solid palette(mid); border-bottom: 2px solid palette(mid); }");
+        style += QStringLiteral(" QHeaderView#articlesHeader { border-top: 1px solid palette(mid); border-bottom: 1px solid palette(mid); }");
         if (!statusImage.isEmpty()) style += QStringLiteral(" QStatusBar#scoutStatusBar { border-image: url('%1') 0 0 0 0 stretch stretch; }").arg(statusImage);
         if (!borderImage.isEmpty()) style += QStringLiteral(" QMainWindow { border-image: url('%1') 1 1 1 1 stretch stretch; } QHeaderView::section { border-image: none; }").arg(borderImage);
         // Column dividers must never inherit a full-width border image. Use
@@ -1972,7 +1972,7 @@ void MainWindow::applyTheme(bool dark)
         style += QStringLiteral(" QHeaderView::section { border-right: 1px solid palette(mid); }");
         // Keep the separator artwork at its native size. A stylesheet
         // border-image rescales the bevel; background-image does not.
-        if (!separatorImage.isEmpty()) style += QStringLiteral(" QSplitter::handle { border: 0; background-image: url('%1'); background-repeat: no-repeat; background-position: center; }").arg(separatorImage);
+        if (!separatorImage.isEmpty()) style += QStringLiteral(" QSplitter::handle, QSplitter::handle:horizontal, QSplitter::handle:vertical { border: 0; background-color: transparent; background-image: url('%1'); background-repeat: repeat; background-position: center; }").arg(separatorImage);
         for (auto it = m_themeIconActions.cbegin(); it != m_themeIconActions.cend(); ++it) {
             const auto iconPath = imagePath(QStringLiteral("icon-%1").arg(it.key()));
             it.value()->setIcon(iconPath.isEmpty() ? QIcon(QStringLiteral(":/icons/assets/icons/%1.png").arg(it.key())) : QIcon(iconPath));
