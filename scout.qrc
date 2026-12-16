@@ -9,10 +9,12 @@
         <file>assets/icons/post.png</file>
         <file>assets/icons/tasks.png</file>
         <file>assets/icons/refetch.png</file>
-    <file>themes/Agent-95.scout-theme.json</file>
-    <file>themes/Agent-99.scout-theme.json</file>
-    <file>themes/Ember.scout-theme.json</file>
-    <file>themes/Tokyo-Night-Moon.scout-theme.json</file>
-    <file>themes/Verdant-Paper.scout-theme.json</file>
+    </qresource>
+    <qresource prefix="/themes">
+        <file alias="Agent-95.scout-theme.json">themes/Agent-95.scout-theme.json</file>
+        <file alias="Agent-99.scout-theme.json">themes/Agent-99.scout-theme.json</file>
+        <file alias="Ember.scout-theme.json">themes/Ember.scout-theme.json</file>
+        <file alias="Tokyo-Night-Moon.scout-theme.json">themes/Tokyo-Night-Moon.scout-theme.json</file>
+        <file alias="Verdant-Paper.scout-theme.json">themes/Verdant-Paper.scout-theme.json</file>
     </qresource>
 </RCC>

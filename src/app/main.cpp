@@ -32,6 +32,7 @@ static void scoutMessageHandler(QtMsgType type, const QMessageLogContext &, cons
 
 int main(int argc, char **argv)
 {
+    Q_INIT_RESOURCE(scout);
     QApplication app(argc, argv);
     app.setWindowIcon(QIcon(QStringLiteral(":/icons/scout-icon.png")));
     QCoreApplication::setOrganizationName(QStringLiteral("Scout"));

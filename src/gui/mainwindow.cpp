@@ -1737,6 +1737,7 @@ void MainWindow::applyTheme(bool dark)
     };
     if (bundledThemeFiles.contains(themeName)
         && themeSettings.value(QStringLiteral("appearance/themes/%1/paletteVersion").arg(themeName), 0).toInt() < 2) {
+        qCInfo(scoutUiLog) << "Refreshing bundled theme palette" << themeName << bundledThemeFiles.value(themeName);
         QFile bundledFile(bundledThemeFiles.value(themeName));
         if (bundledFile.open(QIODevice::ReadOnly)) {
             QJsonParseError parseError;
@@ -1752,7 +1753,7 @@ void MainWindow::applyTheme(bool dark)
             }
             themeSettings.setValue(QStringLiteral("appearance/themes/%1/paletteVersion").arg(themeName), 2);
             themeSettings.sync();
-        }
+        } else qCWarning(scoutUiLog) << "Bundled theme palette resource unavailable" << bundledThemeFiles.value(themeName);
     }
     if (themeName != QStringLiteral("Default")) {
         const QString mode = dark ? QStringLiteral("dark") : QStringLiteral("light");
