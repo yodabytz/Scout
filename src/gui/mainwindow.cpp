@@ -792,7 +792,9 @@ void MainWindow::createMenus()
     auto *darkMode = view->addAction(tr("Dark Mode")); darkMode->setCheckable(true); darkMode->setChecked(QSettings().value(QStringLiteral("appearance/darkMode"), false).toBool()); connect(darkMode, &QAction::toggled, this, &MainWindow::applyTheme);
     auto *article = menuBar()->addMenu(tr("Article")); article->addAction(tr("Fetch/Refresh Selected Body"), this, &MainWindow::fetchSelectedArticle); article->addAction(tr("Save Decoded Binary…"), this, &MainWindow::saveDecodedAttachment); article->addAction(tr("Reply by Email"), this, &MainWindow::replyByEmail); auto *headersAction = article->addAction(tr("Show All Headers")); headersAction->setCheckable(true); connect(headersAction, &QAction::toggled, this, [this](bool checked) { if (m_showAllHeaders != checked) toggleAllHeaders(); }); article->addAction(tr("Mark Read"), [this] { if (auto *item = m_articles->currentItem()) markArticleRead(item->data(0, Qt::UserRole).toInt()); });
     auto *post = menuBar()->addMenu(tr("Post")); post->addAction(tr("New Post…"), this, &MainWindow::newPost); post->addAction(tr("Follow Up to Newsgroup"), this, &MainWindow::followUpToGroup); post->addAction(tr("Reply by Email"), this, &MainWindow::replyByEmail);
-    auto *help = menuBar()->addMenu(tr("Help")); help->addAction(tr("Scout Help Center…"), this, &MainWindow::showHelpCenter); help->addAction(tr("Open Log Folder"), this, &MainWindow::openLogFolder); help->addAction(tr("About Scout"), this, [this] { QMessageBox::about(this, tr("About Scout"), tr("Scout is a modern, portable Usenet reader inspired by Forte Agent and Pan.")); });
+    auto *help = menuBar()->addMenu(tr("Help")); help->addAction(tr("Scout Help Center…"), this, &MainWindow::showHelpCenter); help->addAction(tr("Open Log Folder"), this, &MainWindow::openLogFolder); help->addAction(tr("About Scout"), this, [this] {
+        QMessageBox::about(this, tr("About Scout"), tr("<h3>Scout Newsreader</h3><p>Version %1</p><p>A modern, portable Usenet reader inspired by Forté Agent and Pan.</p>").arg(QCoreApplication::applicationVersion()));
+    });
     applyTheme(darkMode->isChecked());
 }
 
