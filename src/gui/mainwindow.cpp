@@ -2433,11 +2433,17 @@ void MainWindow::composePost(const QString &initialGroup, const QString &initial
     editorLayout->setContentsMargins(0, 0, 0, 0);
     auto *editorTools = new QToolBar(editorPage);
     editorTools->setIconSize(QSize(16, 16));
-    editorTools->setToolButtonStyle(Qt::ToolButtonTextOnly);
-    auto *emojiAction = editorTools->addAction(tr("Emoji"));
-    auto *wrapAction = editorTools->addAction(tr("Reflow to 72 columns"));
-    auto *spellAction = editorTools->addAction(tr("Check Spelling"));
-    auto *previewAction = editorTools->addAction(tr("Preview Markdown"));
+    editorTools->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    editorTools->setStyleSheet(QStringLiteral("QToolButton { padding: 3px 7px; margin-right: 2px; min-height: 24px; }"));
+    auto addEditorAction = [&editorTools](QStyle::StandardPixmap icon, const QString &label, const QString &tip) {
+        auto *action = editorTools->addAction(editorTools->style()->standardIcon(icon), label);
+        action->setToolTip(tip);
+        return action;
+    };
+    auto *emojiAction = addEditorAction(QStyle::SP_DialogHelpButton, tr("Emoji"), tr("Insert an emoji at the cursor"));
+    auto *wrapAction = addEditorAction(QStyle::SP_ArrowRight, tr("Reflow"), tr("Wrap ordinary prose to 72 columns"));
+    auto *spellAction = addEditorAction(QStyle::SP_DialogApplyButton, tr("Spell Check"), tr("Check the selection, or the whole draft when nothing is selected"));
+    auto *previewAction = addEditorAction(QStyle::SP_FileDialogDetailedView, tr("Preview"), tr("Preview Markdown without changing the plain-text post"));
     editorLayout->addWidget(editorTools);
     editorLayout->addWidget(body, 1);
     editorTabs->addTab(editorPage, tr("Edit"));
@@ -2474,7 +2480,10 @@ void MainWindow::composePost(const QString &initialGroup, const QString &initial
             if (!word.isEmpty()) words.insert(word.toLower());
         }
         QList<QTextEdit::ExtraSelection> selections;
-        const auto text = body->toPlainText();
+        const QTextCursor activeCursor = body->textCursor();
+        const bool selectionOnly = activeCursor.hasSelection() && !activeCursor.selectedText().trimmed().isEmpty();
+        const int textOffset = selectionOnly ? activeCursor.selectionStart() : 0;
+        const auto text = selectionOnly ? activeCursor.selectedText() : body->toPlainText();
         const QRegularExpression wordExpression(QStringLiteral("\\b[\\p{L}][\\p{L}'-]{2,}\\b"));
         auto match = wordExpression.globalMatch(text);
         int unknown = 0;
@@ -2482,11 +2491,47 @@ void MainWindow::composePost(const QString &initialGroup, const QString &initial
             const auto found = match.next();
             const auto word = found.captured().toLower();
             if (words.contains(word) || word.size() <= 2) continue;
-            QTextCursor cursor = body->textCursor(); cursor.setPosition(found.capturedStart()); cursor.setPosition(found.capturedEnd(), QTextCursor::KeepAnchor);
+            QTextCursor cursor = body->textCursor(); cursor.setPosition(textOffset + found.capturedStart()); cursor.setPosition(textOffset + found.capturedEnd(), QTextCursor::KeepAnchor);
             QTextEdit::ExtraSelection selection; selection.cursor = cursor; selection.format.setUnderlineStyle(QTextCharFormat::SpellCheckUnderline); selection.format.setUnderlineColor(Qt::red); selections.append(selection); ++unknown;
         }
         body->setExtraSelections(selections);
-        QMessageBox::information(&dialog, QObject::tr("Spell Check"), unknown == 0 ? QObject::tr("No possible spelling errors found.") : QObject::tr("%1 possible spelling error(s) marked in red. This offline checker does not send your draft anywhere.").arg(unknown));
+        const auto scope = selectionOnly ? QObject::tr("selected text") : QObject::tr("draft");
+        QMessageBox::information(&dialog, QObject::tr("Spell Check"), unknown == 0 ? QObject::tr("No possible spelling errors found in the %1.").arg(scope) : QObject::tr("%1 possible spelling error(s) marked in red in the %2. This offline checker does not send your draft anywhere.").arg(unknown).arg(scope));
+    });
+    connect(body, &QTextEdit::textChanged, &dialog, [body] {
+        if (!QSettings().value(QStringLiteral("writing/spellCheckEnabled"), true).toBool()) return;
+        // Debounce live checking so typing remains responsive. The explicit
+        // Check Spelling action still handles a selected range separately.
+        QTimer::singleShot(350, body, [body] {
+            QSettings spellSettings;
+            QString dictionaryPath = spellSettings.value(QStringLiteral("writing/dictionaryPath")).toString();
+            const QStringList candidates{dictionaryPath, QStringLiteral("/usr/share/hunspell/en_US.dic"), QStringLiteral("/usr/share/myspell/dicts/en_US.dic"), QStringLiteral("/usr/share/dict/words")};
+            QFile dictionary;
+            for (const auto &candidate : candidates) if (!candidate.isEmpty() && QFileInfo::exists(candidate)) { dictionary.setFileName(candidate); if (dictionary.open(QIODevice::ReadOnly | QIODevice::Text)) break; }
+            if (!dictionary.isOpen()) return;
+            QSet<QString> words;
+            QTextStream stream(&dictionary); bool first = true;
+            while (!stream.atEnd()) {
+                QString word = stream.readLine().trimmed();
+                if (first) { first = false; if (word.toInt() > 0) continue; }
+                const int slash = word.indexOf(QLatin1Char('/')); if (slash >= 0) word.truncate(slash);
+                if (!word.isEmpty()) words.insert(word.toLower());
+            }
+            QList<QTextEdit::ExtraSelection> selections;
+            const auto text = body->toPlainText();
+            const QRegularExpression expression(QStringLiteral("\\b[\\p{L}][\\p{L}'-]{2,}\\b"));
+            auto match = expression.globalMatch(text);
+            while (match.hasNext()) {
+                const auto found = match.next();
+                const int lineStart = text.lastIndexOf(QLatin1Char('\n'), found.capturedStart() - 1) + 1;
+                const auto linePrefix = text.mid(lineStart, found.capturedStart() - lineStart).trimmed();
+                if (linePrefix.startsWith(QLatin1Char('>')) || linePrefix.startsWith(QStringLiteral("-- "))) continue;
+                if (words.contains(found.captured().toLower()) || found.captured().size() <= 2) continue;
+                QTextCursor cursor = body->textCursor(); cursor.setPosition(found.capturedStart()); cursor.setPosition(found.capturedEnd(), QTextCursor::KeepAnchor);
+                QTextEdit::ExtraSelection selection; selection.cursor = cursor; selection.format.setUnderlineStyle(QTextCharFormat::SpellCheckUnderline); selection.format.setUnderlineColor(Qt::red); selections.append(selection);
+            }
+            body->setExtraSelections(selections);
+        });
     });
     connect(emojiAction, &QAction::triggered, &dialog, [body, &dialog] {
         QDialog picker(&dialog);
