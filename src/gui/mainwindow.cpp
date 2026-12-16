@@ -1938,7 +1938,9 @@ void MainWindow::applyTheme(bool dark)
     }
     if (themeName != QStringLiteral("Default")) {
         const auto imagePath = [&](const QString &name) {
-            const auto path = themeSettings.value(QStringLiteral("appearance/themes/%1/images/%2").arg(themeName, name)).toString();
+            const auto modeName = dark ? QStringLiteral("dark") : QStringLiteral("light");
+            const auto modePath = themeSettings.value(QStringLiteral("appearance/themes/%1/images/%2/%3").arg(themeName, modeName, name)).toString();
+            const auto path = modePath.isEmpty() ? themeSettings.value(QStringLiteral("appearance/themes/%1/images/%2").arg(themeName, name)).toString() : modePath;
             return QFileInfo::exists(path) ? path : QString();
         };
         const auto toolbarImage = imagePath(QStringLiteral("toolbar"));
@@ -1953,8 +1955,11 @@ void MainWindow::applyTheme(bool dark)
         if (!groupImage.isEmpty()) style += QStringLiteral(" QWidget#groupPane, QTreeWidget#groupsView { border-image: url('%1') 0 0 0 0 stretch stretch; }").arg(groupImage);
         if (!articleImage.isEmpty()) style += QStringLiteral(" QWidget#articlePane, QTreeWidget#articlesView, QTextBrowser { border-image: url('%1') 0 0 0 0 stretch stretch; }").arg(articleImage);
         if (!headerImage.isEmpty()) style += QStringLiteral(" QWidget#articleHeader { border-image: url('%1') 0 0 0 0 stretch stretch; }").arg(headerImage);
-        if (!groupHeaderImage.isEmpty()) style += QStringLiteral(" QHeaderView#groupsHeader { border-image: url('%1') 0 0 0 0 stretch stretch; }").arg(groupHeaderImage);
-        if (!articleListHeaderImage.isEmpty()) style += QStringLiteral(" QHeaderView#articlesHeader { border-image: url('%1') 0 0 0 0 stretch stretch; }").arg(articleListHeaderImage);
+        // Header artwork is a horizontal strip. Repeat it across the header
+        // instead of stretching the pixels when Subject or another column is
+        // resized; this keeps the bevel and highlights visually consistent.
+        if (!groupHeaderImage.isEmpty()) style += QStringLiteral(" QHeaderView#groupsHeader { border-image: url('%1') 0 0 0 0 repeat stretch; }").arg(groupHeaderImage);
+        if (!articleListHeaderImage.isEmpty()) style += QStringLiteral(" QHeaderView#articlesHeader { border-image: url('%1') 0 0 0 0 repeat stretch; }").arg(articleListHeaderImage);
         if (!statusImage.isEmpty()) style += QStringLiteral(" QStatusBar#scoutStatusBar { border-image: url('%1') 0 0 0 0 stretch stretch; }").arg(statusImage);
         if (!borderImage.isEmpty()) style += QStringLiteral(" QMainWindow, QSplitter::handle, QHeaderView::section { border-image: url('%1') 1 1 1 1 stretch stretch; }").arg(borderImage);
         for (auto it = m_themeIconActions.cbegin(); it != m_themeIconActions.cend(); ++it) {
@@ -2191,7 +2196,13 @@ void MainWindow::customizeTheme()
             if (storedPath.isEmpty() && extracted.isValid()) {
                 for (const auto &modeName : {QStringLiteral("light"), QStringLiteral("dark")}) {
                     const auto candidate = packageRoot.filePath(QStringLiteral("%1/%2.png").arg(modeName, imageName));
-                    if (QFileInfo::exists(candidate)) { storedPath = QDir(imageRoot).filePath(QFileInfo(candidate).fileName()); QFile::copy(candidate, storedPath); break; }
+                    if (QFileInfo::exists(candidate)) {
+                        const auto modeRoot = QDir(imageRoot).filePath(modeName); QDir().mkpath(modeRoot);
+                        const auto modeStoredPath = QDir(modeRoot).filePath(QFileInfo(candidate).fileName());
+                        QFile::remove(modeStoredPath); QFile::copy(candidate, modeStoredPath);
+                        settings.setValue(QStringLiteral("appearance/themes/%1/images/%2/%3").arg(name, modeName, imageName), modeStoredPath);
+                        if (storedPath.isEmpty()) storedPath = modeStoredPath;
+                    }
                 }
             }
             settings.setValue(QStringLiteral("appearance/themes/%1/images/%2").arg(name, imageName), storedPath);
