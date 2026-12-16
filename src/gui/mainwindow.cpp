@@ -60,6 +60,9 @@
 #include <QPushButton>
 #include <QSpinBox>
 #include <QCheckBox>
+#include <QListWidget>
+#include <QTabWidget>
+#include <QToolBar>
 #include <QLoggingCategory>
 #include <QEventLoop>
 #include <QRegularExpression>
@@ -2393,6 +2396,22 @@ void MainWindow::composePost(const QString &initialGroup, const QString &initial
     body->setAcceptRichText(false);
     body->setPlainText(initialBody);
     body->setPlaceholderText(tr("Write your plain-text post…"));
+    body->setTabChangesFocus(false);
+    body->setLineWrapMode(QTextEdit::FixedColumnWidth);
+    body->setLineWrapColumnOrWidth(72);
+
+    auto markdownToHtml = [](QString text) {
+        text = text.toHtmlEscaped();
+        text.replace(QRegularExpression(QStringLiteral("^### (.*)$"), QRegularExpression::MultilineOption), QStringLiteral("<h3>\\1</h3>"));
+        text.replace(QRegularExpression(QStringLiteral("^## (.*)$"), QRegularExpression::MultilineOption), QStringLiteral("<h2>\\1</h2>"));
+        text.replace(QRegularExpression(QStringLiteral("^# (.*)$"), QRegularExpression::MultilineOption), QStringLiteral("<h1>\\1</h1>"));
+        text.replace(QRegularExpression(QStringLiteral("\\*\\*(.+?)\\*\\*")), QStringLiteral("<b>\\1</b>"));
+        text.replace(QRegularExpression(QStringLiteral("(?<!\\*)\\*([^*\\n]+)\\*(?!\\*)")), QStringLiteral("<i>\\1</i>"));
+        text.replace(QRegularExpression(QStringLiteral("`([^`]+)`")), QStringLiteral("<code>\\1</code>"));
+        text.replace(QRegularExpression(QStringLiteral("(https?://[^\\s<]+)")), QStringLiteral("<a href=\"\\1\">\\1</a>"));
+        text.replace(QLatin1Char('\n'), QStringLiteral("<br>"));
+        return QStringLiteral("<html><body style=\"font-family: sans-serif; line-height:1.35;\">%1</body></html>").arg(text);
+    };
 
     QSettings settings;
     const auto profile = settings.value(QStringLiteral("activeProfile"), QStringLiteral("Default")).toString();
@@ -2408,7 +2427,75 @@ void MainWindow::composePost(const QString &initialGroup, const QString &initial
 
     auto *message = new QGroupBox(tr("Message"), &dialog);
     auto *messageLayout = new QVBoxLayout(message);
-    messageLayout->addWidget(body);
+    auto *editorTabs = new QTabWidget(message);
+    auto *editorPage = new QWidget(editorTabs);
+    auto *editorLayout = new QVBoxLayout(editorPage);
+    editorLayout->setContentsMargins(0, 0, 0, 0);
+    auto *editorTools = new QToolBar(editorPage);
+    editorTools->setIconSize(QSize(16, 16));
+    editorTools->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    auto *emojiAction = editorTools->addAction(tr("Emoji"));
+    auto *wrapAction = editorTools->addAction(tr("Reflow to 72 columns"));
+    auto *previewAction = editorTools->addAction(tr("Preview Markdown"));
+    editorLayout->addWidget(editorTools);
+    editorLayout->addWidget(body, 1);
+    editorTabs->addTab(editorPage, tr("Edit"));
+    auto *markdownPreview = new QTextBrowser(editorTabs);
+    markdownPreview->setOpenExternalLinks(true);
+    markdownPreview->setHtml(markdownToHtml(body->toPlainText()));
+    editorTabs->addTab(markdownPreview, tr("Markdown Preview"));
+    messageLayout->addWidget(editorTabs);
+    connect(body, &QTextEdit::textChanged, &dialog, [body, markdownPreview, markdownToHtml] {
+        markdownPreview->setHtml(markdownToHtml(body->toPlainText()));
+    });
+    connect(previewAction, &QAction::triggered, &dialog, [editorTabs] { editorTabs->setCurrentIndex(1); });
+    connect(emojiAction, &QAction::triggered, &dialog, [body, &dialog] {
+        QDialog picker(&dialog);
+        picker.setWindowTitle(QObject::tr("Insert Emoji"));
+        picker.resize(360, 420);
+        auto *layout = new QVBoxLayout(&picker);
+        auto *search = new QLineEdit(&picker);
+        search->setPlaceholderText(QObject::tr("Search emoji by name…"));
+        auto *list = new QListWidget(&picker);
+        const QList<QPair<QString, QString>> emojis{
+            {QStringLiteral("😀"), QObject::tr("grinning face")}, {QStringLiteral("😂"), QObject::tr("joy")},
+            {QStringLiteral("😊"), QObject::tr("smiling face")}, {QStringLiteral("😍"), QObject::tr("heart eyes")},
+            {QStringLiteral("🤔"), QObject::tr("thinking")}, {QStringLiteral("👍"), QObject::tr("thumbs up")},
+            {QStringLiteral("👎"), QObject::tr("thumbs down")}, {QStringLiteral("🎉"), QObject::tr("party")},
+            {QStringLiteral("❤️"), QObject::tr("red heart")}, {QStringLiteral("🔥"), QObject::tr("fire")},
+            {QStringLiteral("🚀"), QObject::tr("rocket")}, {QStringLiteral("✅"), QObject::tr("check mark")},
+            {QStringLiteral("❌"), QObject::tr("cross mark")}, {QStringLiteral("💡"), QObject::tr("idea")},
+            {QStringLiteral("🙄"), QObject::tr("eye roll")}, {QStringLiteral("🤣"), QObject::tr("rolling laugh")}
+        };
+        for (const auto &emoji : emojis) {
+            auto *item = new QListWidgetItem(QStringLiteral("%1  %2").arg(emoji.first, emoji.second), list);
+            item->setData(Qt::UserRole, emoji.first);
+            item->setData(Qt::UserRole + 1, emoji.second);
+        }
+        layout->addWidget(search); layout->addWidget(list, 1);
+        auto *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, &picker);
+        layout->addWidget(buttons);
+        connect(search, &QLineEdit::textChanged, &picker, [list](const QString &needle) {
+            for (int i = 0; i < list->count(); ++i) list->item(i)->setHidden(!needle.isEmpty() && !list->item(i)->data(Qt::UserRole + 1).toString().contains(needle, Qt::CaseInsensitive));
+        });
+        connect(list, &QListWidget::itemDoubleClicked, &picker, [&picker, body](QListWidgetItem *item) { body->insertPlainText(item->data(Qt::UserRole).toString()); picker.accept(); });
+        connect(buttons, &QDialogButtonBox::rejected, &picker, &QDialog::reject);
+        picker.exec();
+    });
+    connect(wrapAction, &QAction::triggered, &dialog, [body] {
+        const auto lines = body->toPlainText().replace(QStringLiteral("\r\n"), QStringLiteral("\n")).split(QLatin1Char('\n'));
+        QStringList result;
+        for (QString line : lines) {
+            if (line.trimmed().isEmpty() || line.startsWith(QLatin1Char('>')) || line.startsWith(QStringLiteral("-- "))) { result << line; continue; }
+            while (line.size() > 72) {
+                int cut = line.lastIndexOf(QLatin1Char(' '), 71);
+                if (cut <= 0) break;
+                result << line.left(cut); line.remove(0, cut + 1);
+            }
+            result << line;
+        }
+        body->setPlainText(result.join(QLatin1Char('\n')));
+    });
     auto *count = new QLabel(message);
     count->setAlignment(Qt::AlignRight);
     messageLayout->addWidget(count);
