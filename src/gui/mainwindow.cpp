@@ -1798,6 +1798,9 @@ void MainWindow::applyTheme(bool dark)
         m_reader->setStyleSheet(QString());
         m_articles->setPalette(themedPalette);
         m_groups->setPalette(themedPalette);
+        m_articles->viewport()->setPalette(themedPalette);
+        m_groups->viewport()->setPalette(themedPalette);
+        m_reader->viewport()->setPalette(themedPalette);
         qApp->setPalette(themedPalette);
         // Do not set QTreeWidget::item color here. Per-row foreground brushes
         // carry read/unread state and a stylesheet color overrides them on
