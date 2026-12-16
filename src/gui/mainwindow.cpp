@@ -493,18 +493,27 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_database(new Da
         selectGroup(item, column);
     });
     connect(m_groups, &QTreeWidget::itemChanged, this, [this](QTreeWidgetItem *item, int column) {
-        if (!item || column != 0 || item->checkState(0) != Qt::Checked || isSubscribed(item->data(0, Qt::UserRole).toString())) return;
-        m_subscriptionClickInProgress = true;
-        // The checkbox change and the item's click arrive in the same event
-        // turn.  Do not leave this guard armed for a quarter second: a fast
-        // click on a subscribed group could then be swallowed, making Scout
-        // appear connected while never issuing GROUP/XOVER.
-        QTimer::singleShot(0, this, [this] { m_subscriptionClickInProgress = false; });
+        if (!item || column != 0) return;
         const auto group = item->data(0, Qt::UserRole).toString();
-        QSettings().setValue(serverSettingKey(QStringLiteral("subscriptions/%1").arg(group)), true);
+        const bool subscribed = isSubscribed(group);
+        const bool checked = item->checkState(0) == Qt::Checked;
+        if ((checked && subscribed) || (!checked && !subscribed)) return;
+        m_subscriptionClickInProgress = true;
+        // Qt can deliver itemChanged before itemClicked. Keep the guard long
+        // enough for that second signal to arrive; otherwise checking a box
+        // falls through to selectGroup(), which starts GROUP/XOVER and the
+        // initial header prompt. A normal later row click clears the guard in
+        // the itemClicked handler.
+        QTimer::singleShot(350, this, [this] { m_subscriptionClickInProgress = false; });
+        if (checked) {
+            QSettings().setValue(serverSettingKey(QStringLiteral("subscriptions/%1").arg(group)), true);
+            QSettings().remove(serverSettingKey(QStringLiteral("newGroup/%1").arg(group)));
+        } else {
+            QSettings().remove(serverSettingKey(QStringLiteral("subscriptions/%1").arg(group)));
+        }
         updateGroupSubscriptionUi(item);
         item->setText(0, groupLabel(group));
-        setStatus(tr("Subscribed to %1").arg(group));
+        setStatus(checked ? tr("Subscribed to %1").arg(group) : tr("Unsubscribed from %1").arg(group));
     });
     auto *getShortcut = new QShortcut(QKeySequence(QStringLiteral("g")), this); getShortcut->setContext(Qt::WidgetWithChildrenShortcut); connect(getShortcut, &QShortcut::activated, this, [this] { if (qobject_cast<QLineEdit *>(qApp->focusWidget()) || qobject_cast<QTextEdit *>(qApp->focusWidget())) return; getNewSelectedGroupHeaders(); });
     auto *catchUpShortcut = new QShortcut(QKeySequence(QStringLiteral("c")), this); catchUpShortcut->setContext(Qt::WidgetWithChildrenShortcut); connect(catchUpShortcut, &QShortcut::activated, this, [this] { if (qobject_cast<QLineEdit *>(qApp->focusWidget()) || qobject_cast<QTextEdit *>(qApp->focusWidget())) return; markGroupRead(); });
