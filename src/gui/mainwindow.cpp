@@ -518,7 +518,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_database(new Da
     auto *enterShortcut = new QShortcut(QKeySequence(Qt::Key_Enter), this); enterShortcut->setContext(Qt::WidgetWithChildrenShortcut); connect(enterShortcut, &QShortcut::activated, this, openCurrentArticle);
     m_groupSearchTimer = new QTimer(this);
     m_groupSearchTimer->setSingleShot(true);
-    m_groupSearchTimer->setInterval(180);
+    m_groupSearchTimer->setInterval(300);
     connect(m_groupSearchTimer, &QTimer::timeout, this, [this] { filterGroups(m_groupSearch->text()); });
     connect(m_groupSearch, &QLineEdit::textChanged, this, [this] { m_groupSearchTimer->start(); });
     connect(m_groupView, &QComboBox::currentTextChanged, this, [this] { filterGroups(m_groupSearch->text()); });
@@ -953,21 +953,17 @@ void MainWindow::handleGroups(const QStringList &groups)
 
 void MainWindow::filterGroups(const QString &text)
 {
-    m_groups->clear(); m_groupInsertIndex = 0;
-    const auto needle = text.trimmed();
-    const bool searchAllGroups = !needle.isEmpty();
-    for (int i = 0; i < m_allGroups.size(); ++i) {
-        m_groupInsertIndex = i + 1;
-        const auto &group = m_allGroups.at(i);
-        if (m_groupView->currentIndex() == 1 && !searchAllGroups && !isSubscribed(group)) continue;
-        if (needle.isEmpty() || group.contains(needle, Qt::CaseInsensitive)) {
-            auto *item = new QTreeWidgetItem({groupLabel(group)}); item->setData(0, Qt::UserRole, group); updateGroupSubscriptionUi(item);
-            m_groups->addTopLevelItem(item);
-            if (group == m_currentGroup) { m_groups->setCurrentItem(item); item->setSelected(true); }
-            if (m_groups->topLevelItemCount() >= 500) break;
-        }
-    }
-    if (m_groupInsertIndex < m_allGroups.size()) QTimer::singleShot(0, this, &MainWindow::populateGroupChunk);
+    Q_UNUSED(text);
+    ++m_groupSearchGeneration;
+    m_groups->clear();
+    m_groupInsertIndex = 0;
+    const int generation = m_groupSearchGeneration;
+    // Never scan or create thousands of widgets in the textChanged handler.
+    // Chunking keeps typing, repainting, and cancellation responsive even for
+    // very large LIST ACTIVE directories.
+    QTimer::singleShot(0, this, [this, generation] {
+        if (generation == m_groupSearchGeneration) populateGroupChunk();
+    });
 }
 
 void MainWindow::populateGroupChunk()
@@ -975,14 +971,19 @@ void MainWindow::populateGroupChunk()
     const auto needle = m_groupSearch->text().trimmed();
     const bool searchAllGroups = !needle.isEmpty();
     int added = 0;
-    for (int i = m_groupInsertIndex; i < m_allGroups.size() && added < 500; ++i) {
+    for (int i = m_groupInsertIndex; i < m_allGroups.size() && added < 250; ++i) {
         m_groupInsertIndex = i + 1;
         const auto &group = m_allGroups.at(i);
         if (m_groupView->currentIndex() == 1 && !searchAllGroups && !isSubscribed(group)) continue;
         if (!needle.isEmpty() && !group.contains(needle, Qt::CaseInsensitive)) continue;
         auto *item = new QTreeWidgetItem({groupLabel(group)}); item->setData(0, Qt::UserRole, group); updateGroupSubscriptionUi(item); m_groups->addTopLevelItem(item); if (group == m_currentGroup) { m_groups->setCurrentItem(item); item->setSelected(true); } ++added;
     }
-    if (m_groupInsertIndex < m_allGroups.size()) QTimer::singleShot(0, this, &MainWindow::populateGroupChunk);
+    if (m_groupInsertIndex < m_allGroups.size()) {
+        const int generation = m_groupSearchGeneration;
+        QTimer::singleShot(0, this, [this, generation] {
+            if (generation == m_groupSearchGeneration) populateGroupChunk();
+        });
+    }
 }
 
 void MainWindow::subscribeSelectedGroup()

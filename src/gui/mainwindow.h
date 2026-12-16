@@ -109,6 +109,7 @@ private:
     QSplitter *m_mainSplitter;
     QStringList m_allGroups;
     int m_groupInsertIndex = 0;
+    int m_groupSearchGeneration = 0;
     Database *m_database;
     NntpClient *m_client;
     QString m_currentGroup;
