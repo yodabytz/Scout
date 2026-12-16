@@ -9,5 +9,10 @@
         <file>assets/icons/post.png</file>
         <file>assets/icons/tasks.png</file>
         <file>assets/icons/refetch.png</file>
+    <file>themes/Agent-95.scout-theme.json</file>
+    <file>themes/Agent-99.scout-theme.json</file>
+    <file>themes/Ember.scout-theme.json</file>
+    <file>themes/Tokyo-Night-Moon.scout-theme.json</file>
+    <file>themes/Verdant-Paper.scout-theme.json</file>
     </qresource>
 </RCC>

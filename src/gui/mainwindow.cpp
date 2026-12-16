@@ -1724,19 +1724,35 @@ void MainWindow::applyTheme(bool dark)
         : QStringLiteral(" QMenuBar { background: #f2f4f7; color: #23313d; min-height: 30px; } QMenuBar::item { color: #23313d; padding: 6px 10px; } QMenuBar::item:selected { background: #d7dee6; } QMenu { background: #ffffff; color: #23313d; border: 1px solid #d7dee6; } QMenu::item { color: #23313d; padding: 5px 24px 5px 10px; } QMenu::item:selected { background: #cfe3f7; color: #17232e; } QToolButton { color: #23313d; } QComboBox, QComboBox QAbstractItemView { background: #ffffff; color: #23313d; selection-background-color: #cfe3f7; selection-color: #17232e; } QTextBrowser, QTextEdit, QLineEdit { background: #ffffff; color: #23313d; selection-background-color: #cfe3f7; selection-color: #17232e; }");
     QSettings themeSettings;
     const QString themeName = themeSettings.value(QStringLiteral("appearance/themeName"), QStringLiteral("Default")).toString();
-    // Older Tokyo Night Moon imports predate the finalized stripe palette and
-    // can retain a green-gray alternate row in QSettings. Migrate that one
-    // built-in palette once; user-created themes are never touched.
-    if (themeName == QStringLiteral("Tokyo Night Moon")
-        && themeSettings.value(QStringLiteral("appearance/themes/Tokyo Night Moon/paletteVersion"), 0).toInt() < 3) {
-        const auto setTokyo = [&](const QString &mode, const QStringList &values) {
-            const QStringList keys{QStringLiteral("bodyText"), QStringLiteral("bodyBackground"), QStringLiteral("alternateBackground"), QStringLiteral("headerText"), QStringLiteral("headerLabel"), QStringLiteral("headerValue"), QStringLiteral("headerEmail"), QStringLiteral("quote1"), QStringLiteral("quote2"), QStringLiteral("quote3"), QStringLiteral("quote4"), QStringLiteral("border"), QStringLiteral("selectionText"), QStringLiteral("chromeBackground"), QStringLiteral("chromeText"), QStringLiteral("chromeAccent"), QStringLiteral("chromeBorder")};
-            for (int i = 0; i < keys.size(); ++i) themeSettings.setValue(QStringLiteral("appearance/themes/Tokyo Night Moon/%1/%2").arg(mode, keys.at(i)), QColor(values.at(i)));
-        };
-        setTokyo(QStringLiteral("dark"), {QStringLiteral("#c8d3f5"), QStringLiteral("#222436"), QStringLiteral("#1b1d2b"), QStringLiteral("#82aaff"), QStringLiteral("#828bb8"), QStringLiteral("#c8d3f5"), QStringLiteral("#86e1fc"), QStringLiteral("#82aaff"), QStringLiteral("#c3e88d"), QStringLiteral("#c099ff"), QStringLiteral("#ffc777"), QStringLiteral("#444a73"), QStringLiteral("#ffffff"), QStringLiteral("#1b1d2b"), QStringLiteral("#c8d3f5"), QStringLiteral("#444a73"), QStringLiteral("#444a73")});
-        setTokyo(QStringLiteral("light"), {QStringLiteral("#2f3545"), QStringLiteral("#f7f8fc"), QStringLiteral("#edf0f7"), QStringLiteral("#34548a"), QStringLiteral("#68739a"), QStringLiteral("#2f3545"), QStringLiteral("#147d91"), QStringLiteral("#34548a"), QStringLiteral("#587539"), QStringLiteral("#7847a9"), QStringLiteral("#9a5b13"), QStringLiteral("#c6cad8"), QStringLiteral("#ffffff"), QStringLiteral("#e9ecf4"), QStringLiteral("#2f3545"), QStringLiteral("#cbd3e6"), QStringLiteral("#b8bfd1")});
-        themeSettings.setValue(QStringLiteral("appearance/themes/Tokyo Night Moon/paletteVersion"), 3);
-        themeSettings.sync();
+    // Older saved themes can contain Default colors from before complete
+    // light/dark chrome palettes were persisted. Refresh only Scout's bundled
+    // themes from their embedded source files; user-created themes are never
+    // overwritten.
+    const QHash<QString, QString> bundledThemeFiles{
+        {QStringLiteral("Agent 95"), QStringLiteral(":/themes/Agent-95.scout-theme.json")},
+        {QStringLiteral("Agent 99"), QStringLiteral(":/themes/Agent-99.scout-theme.json")},
+        {QStringLiteral("Ember"), QStringLiteral(":/themes/Ember.scout-theme.json")},
+        {QStringLiteral("Tokyo Night Moon"), QStringLiteral(":/themes/Tokyo-Night-Moon.scout-theme.json")},
+        {QStringLiteral("Verdant Paper"), QStringLiteral(":/themes/Verdant-Paper.scout-theme.json")}
+    };
+    if (bundledThemeFiles.contains(themeName)
+        && themeSettings.value(QStringLiteral("appearance/themes/%1/paletteVersion").arg(themeName), 0).toInt() < 2) {
+        QFile bundledFile(bundledThemeFiles.value(themeName));
+        if (bundledFile.open(QIODevice::ReadOnly)) {
+            QJsonParseError parseError;
+            const auto document = QJsonDocument::fromJson(bundledFile.readAll(), &parseError);
+            const auto modes = document.object().value(QStringLiteral("modes")).toObject();
+            const QStringList paletteKeys{QStringLiteral("bodyText"), QStringLiteral("bodyBackground"), QStringLiteral("alternateBackground"), QStringLiteral("headerText"), QStringLiteral("headerLabel"), QStringLiteral("headerValue"), QStringLiteral("headerEmail"), QStringLiteral("quote1"), QStringLiteral("quote2"), QStringLiteral("quote3"), QStringLiteral("quote4"), QStringLiteral("border"), QStringLiteral("selectionText"), QStringLiteral("chromeBackground"), QStringLiteral("chromeText"), QStringLiteral("chromeAccent"), QStringLiteral("chromeBorder")};
+            for (const auto &modeName : {QStringLiteral("light"), QStringLiteral("dark")}) {
+                const auto colors = modes.value(modeName).toObject();
+                for (const auto &key : paletteKeys) {
+                    const auto value = colors.value(key).toString();
+                    if (QColor(value).isValid()) themeSettings.setValue(QStringLiteral("appearance/themes/%1/%2/%3").arg(themeName, modeName, key), QColor(value));
+                }
+            }
+            themeSettings.setValue(QStringLiteral("appearance/themes/%1/paletteVersion").arg(themeName), 2);
+            themeSettings.sync();
+        }
     }
     if (themeName != QStringLiteral("Default")) {
         const QString mode = dark ? QStringLiteral("dark") : QStringLiteral("light");
