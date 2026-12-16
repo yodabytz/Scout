@@ -1724,36 +1724,25 @@ void MainWindow::applyTheme(bool dark)
         : QStringLiteral(" QMenuBar { background: #f2f4f7; color: #23313d; min-height: 30px; } QMenuBar::item { color: #23313d; padding: 6px 10px; } QMenuBar::item:selected { background: #d7dee6; } QMenu { background: #ffffff; color: #23313d; border: 1px solid #d7dee6; } QMenu::item { color: #23313d; padding: 5px 24px 5px 10px; } QMenu::item:selected { background: #cfe3f7; color: #17232e; } QToolButton { color: #23313d; } QComboBox, QComboBox QAbstractItemView { background: #ffffff; color: #23313d; selection-background-color: #cfe3f7; selection-color: #17232e; } QTextBrowser, QTextEdit, QLineEdit { background: #ffffff; color: #23313d; selection-background-color: #cfe3f7; selection-color: #17232e; }");
     QSettings themeSettings;
     const QString themeName = themeSettings.value(QStringLiteral("appearance/themeName"), QStringLiteral("Default")).toString();
-    // Older saved themes can contain Default colors from before complete
-    // light/dark chrome palettes were persisted. Refresh only Scout's bundled
-    // themes from their embedded source files; user-created themes are never
-    // overwritten.
-    const QHash<QString, QString> bundledThemeFiles{
-        {QStringLiteral("Agent 95"), QStringLiteral(":/themes/Agent-95.scout-theme.json")},
-        {QStringLiteral("Agent 99"), QStringLiteral(":/themes/Agent-99.scout-theme.json")},
-        {QStringLiteral("Ember"), QStringLiteral(":/themes/Ember.scout-theme.json")},
-        {QStringLiteral("Tokyo Night Moon"), QStringLiteral(":/themes/Tokyo-Night-Moon.scout-theme.json")},
-        {QStringLiteral("Verdant Paper"), QStringLiteral(":/themes/Verdant-Paper.scout-theme.json")}
+    // Bundled palettes are deterministic. Never allow an older saved Default
+    // value to leak into one of them. User-created/imported themes continue to
+    // use their saved values and theme-derived fallbacks below.
+    const QStringList paletteKeys{QStringLiteral("bodyText"), QStringLiteral("bodyBackground"), QStringLiteral("alternateBackground"), QStringLiteral("headerText"), QStringLiteral("headerLabel"), QStringLiteral("headerValue"), QStringLiteral("headerEmail"), QStringLiteral("quote1"), QStringLiteral("quote2"), QStringLiteral("quote3"), QStringLiteral("quote4"), QStringLiteral("border"), QStringLiteral("selectionText"), QStringLiteral("chromeBackground"), QStringLiteral("chromeText"), QStringLiteral("chromeAccent"), QStringLiteral("chromeBorder")};
+    const QHash<QString, QHash<QString, QStringList>> bundledPalettes{
+        {QStringLiteral("Agent 95"), {{QStringLiteral("light"), {QStringLiteral("#000000"), QStringLiteral("#ffffff"), QStringLiteral("#f0f0f0"), QStringLiteral("#000080"), QStringLiteral("#000080"), QStringLiteral("#000000"), QStringLiteral("#008000"), QStringLiteral("#000080"), QStringLiteral("#008000"), QStringLiteral("#800000"), QStringLiteral("#800080"), QStringLiteral("#808080"), QStringLiteral("#ffffff"), QStringLiteral("#d6d6d6"), QStringLiteral("#000000"), QStringLiteral("#b8c0c8"), QStringLiteral("#808080")}}, {QStringLiteral("dark"), {QStringLiteral("#e6e6e6"), QStringLiteral("#202020"), QStringLiteral("#292929"), QStringLiteral("#7fbfff"), QStringLiteral("#7fbfff"), QStringLiteral("#e6e6e6"), QStringLiteral("#7fd38a"), QStringLiteral("#7fbfff"), QStringLiteral("#7fd38a"), QStringLiteral("#ff9b8e"), QStringLiteral("#d5a6ff"), QStringLiteral("#707070"), QStringLiteral("#ffffff"), QStringLiteral("#242424"), QStringLiteral("#e6e6e6"), QStringLiteral("#3a3a3a"), QStringLiteral("#707070")}}}},
+        {QStringLiteral("Agent 99"), {{QStringLiteral("light"), {QStringLiteral("#000000"), QStringLiteral("#ffffff"), QStringLiteral("#eef1f5"), QStringLiteral("#000080"), QStringLiteral("#000080"), QStringLiteral("#202020"), QStringLiteral("#006000"), QStringLiteral("#000080"), QStringLiteral("#008000"), QStringLiteral("#800000"), QStringLiteral("#800080"), QStringLiteral("#808080"), QStringLiteral("#ffffff"), QStringLiteral("#dbe2ea"), QStringLiteral("#17202a"), QStringLiteral("#b8c7d8"), QStringLiteral("#7b8794")}}, {QStringLiteral("dark"), {QStringLiteral("#e8edf2"), QStringLiteral("#20252b"), QStringLiteral("#293039"), QStringLiteral("#8fc7ff"), QStringLiteral("#8fc7ff"), QStringLiteral("#e8edf2"), QStringLiteral("#8bd69a"), QStringLiteral("#8fc7ff"), QStringLiteral("#8bd69a"), QStringLiteral("#ffad9f"), QStringLiteral("#d7b1ff"), QStringLiteral("#6f7b87"), QStringLiteral("#ffffff"), QStringLiteral("#20252b"), QStringLiteral("#e8edf2"), QStringLiteral("#34404b"), QStringLiteral("#6f7b87")}}}},
+        {QStringLiteral("Ember"), {{QStringLiteral("light"), {QStringLiteral("#43291f"), QStringLiteral("#fff8f2"), QStringLiteral("#f8e9de"), QStringLiteral("#b84d16"), QStringLiteral("#8e553d"), QStringLiteral("#623b2b"), QStringLiteral("#a8521d"), QStringLiteral("#a95800"), QStringLiteral("#b64d2e"), QStringLiteral("#9e3e4c"), QStringLiteral("#87452f"), QStringLiteral("#d09a7d"), QStringLiteral("#fff8f2"), QStringLiteral("#f4dfd2"), QStringLiteral("#43291f"), QStringLiteral("#e2b49c"), QStringLiteral("#b8795f")}}, {QStringLiteral("dark"), {QStringLiteral("#f7eadf"), QStringLiteral("#181416"), QStringLiteral("#241b1b"), QStringLiteral("#ff9f43"), QStringLiteral("#c9825e"), QStringLiteral("#f0c7ad"), QStringLiteral("#ffb86b"), QStringLiteral("#ffc15c"), QStringLiteral("#f08a5b"), QStringLiteral("#e06c75"), QStringLiteral("#c47a55"), QStringLiteral("#59322d"), QStringLiteral("#f7eadf"), QStringLiteral("#21191a"), QStringLiteral("#f7eadf"), QStringLiteral("#56302b"), QStringLiteral("#754137")}}}},
+        {QStringLiteral("Tokyo Night Moon"), {{QStringLiteral("light"), {QStringLiteral("#2f3545"), QStringLiteral("#f7f8fc"), QStringLiteral("#edf0f7"), QStringLiteral("#34548a"), QStringLiteral("#68739a"), QStringLiteral("#2f3545"), QStringLiteral("#147d91"), QStringLiteral("#34548a"), QStringLiteral("#587539"), QStringLiteral("#7847a9"), QStringLiteral("#9a5b13"), QStringLiteral("#c6cad8"), QStringLiteral("#ffffff"), QStringLiteral("#e9ecf4"), QStringLiteral("#2f3545"), QStringLiteral("#cbd3e6"), QStringLiteral("#b8bfd1")}}, {QStringLiteral("dark"), {QStringLiteral("#c8d3f5"), QStringLiteral("#222436"), QStringLiteral("#1b1d2b"), QStringLiteral("#82aaff"), QStringLiteral("#828bb8"), QStringLiteral("#c8d3f5"), QStringLiteral("#86e1fc"), QStringLiteral("#82aaff"), QStringLiteral("#c3e88d"), QStringLiteral("#c099ff"), QStringLiteral("#ffc777"), QStringLiteral("#444a73"), QStringLiteral("#ffffff"), QStringLiteral("#1b1d2b"), QStringLiteral("#c8d3f5"), QStringLiteral("#444a73"), QStringLiteral("#444a73")}}}},
+        {QStringLiteral("Verdant Paper"), {{QStringLiteral("light"), {QStringLiteral("#26352e"), QStringLiteral("#fffefa"), QStringLiteral("#f3f8f1"), QStringLiteral("#315b46"), QStringLiteral("#527363"), QStringLiteral("#26352e"), QStringLiteral("#39705a"), QStringLiteral("#39705a"), QStringLiteral("#64854b"), QStringLiteral("#587a78"), QStringLiteral("#7a6b45"), QStringLiteral("#c7d8ca"), QStringLiteral("#fffefa"), QStringLiteral("#f4faf2"), QStringLiteral("#26352e"), QStringLiteral("#315b46"), QStringLiteral("#c7d8ca")}}, {QStringLiteral("dark"), {QStringLiteral("#d9e7dc"), QStringLiteral("#202b24"), QStringLiteral("#26352c"), QStringLiteral("#a8d3b4"), QStringLiteral("#88ad94"), QStringLiteral("#d9e7dc"), QStringLiteral("#9bcdb0"), QStringLiteral("#9bcdb0"), QStringLiteral("#b6cf85"), QStringLiteral("#91c5c1"), QStringLiteral("#d0b878"), QStringLiteral("#486453"), QStringLiteral("#202b24"), QStringLiteral("#202b24"), QStringLiteral("#d9e7dc"), QStringLiteral("#a8d3b4"), QStringLiteral("#486453")}}}}
     };
-    if (bundledThemeFiles.contains(themeName)
-        && themeSettings.value(QStringLiteral("appearance/themes/%1/paletteVersion").arg(themeName), 0).toInt() < 2) {
-        qCInfo(scoutUiLog) << "Refreshing bundled theme palette" << themeName << bundledThemeFiles.value(themeName);
-        QFile bundledFile(bundledThemeFiles.value(themeName));
-        if (bundledFile.open(QIODevice::ReadOnly)) {
-            QJsonParseError parseError;
-            const auto document = QJsonDocument::fromJson(bundledFile.readAll(), &parseError);
-            const auto modes = document.object().value(QStringLiteral("modes")).toObject();
-            const QStringList paletteKeys{QStringLiteral("bodyText"), QStringLiteral("bodyBackground"), QStringLiteral("alternateBackground"), QStringLiteral("headerText"), QStringLiteral("headerLabel"), QStringLiteral("headerValue"), QStringLiteral("headerEmail"), QStringLiteral("quote1"), QStringLiteral("quote2"), QStringLiteral("quote3"), QStringLiteral("quote4"), QStringLiteral("border"), QStringLiteral("selectionText"), QStringLiteral("chromeBackground"), QStringLiteral("chromeText"), QStringLiteral("chromeAccent"), QStringLiteral("chromeBorder")};
-            for (const auto &modeName : {QStringLiteral("light"), QStringLiteral("dark")}) {
-                const auto colors = modes.value(modeName).toObject();
-                for (const auto &key : paletteKeys) {
-                    const auto value = colors.value(key).toString();
-                    if (QColor(value).isValid()) themeSettings.setValue(QStringLiteral("appearance/themes/%1/%2/%3").arg(themeName, modeName, key), QColor(value));
-                }
-            }
-            themeSettings.setValue(QStringLiteral("appearance/themes/%1/paletteVersion").arg(themeName), 2);
-            themeSettings.sync();
-        } else qCWarning(scoutUiLog) << "Bundled theme palette resource unavailable" << bundledThemeFiles.value(themeName);
+    if (bundledPalettes.contains(themeName)) {
+        const auto palette = bundledPalettes.value(themeName);
+        for (const auto &modeName : {QStringLiteral("light"), QStringLiteral("dark")}) {
+            const auto values = palette.value(modeName);
+            for (int i = 0; i < paletteKeys.size(); ++i) themeSettings.setValue(QStringLiteral("appearance/themes/%1/%2/%3").arg(themeName, modeName, paletteKeys.at(i)), QColor(values.at(i)));
+        }
+        themeSettings.setValue(QStringLiteral("appearance/themes/%1/paletteVersion").arg(themeName), 4);
+        themeSettings.sync();
     }
     if (themeName != QStringLiteral("Default")) {
         const QString mode = dark ? QStringLiteral("dark") : QStringLiteral("light");
