@@ -1732,10 +1732,13 @@ void MainWindow::applyTheme(bool dark)
         const QString foreground = themeColor(QStringLiteral("bodyText"), dark ? QStringLiteral("#e7edf3") : QStringLiteral("#23313d"));
         const QString accent = themeColor(QStringLiteral("headerText"), dark ? QStringLiteral("#9fc1df") : QStringLiteral("#36506a"));
         const QString border = themeColor(QStringLiteral("border"), dark ? QStringLiteral("#444a73") : QStringLiteral("#d7dee6"));
-        const QString chromeBackground = themeColor(QStringLiteral("chromeBackground"), dark ? QStringLiteral("#20252b") : QStringLiteral("#f2f4f7"));
-        const QString chromeText = themeColor(QStringLiteral("chromeText"), dark ? QStringLiteral("#e7edf3") : QStringLiteral("#23313d"));
-        const QString chromeAccent = themeColor(QStringLiteral("chromeAccent"), dark ? QStringLiteral("#3a444e") : QStringLiteral("#d7dee6"));
-        const QString chromeBorder = themeColor(QStringLiteral("chromeBorder"), dark ? QStringLiteral("#3a444e") : QStringLiteral("#d7dee6"));
+        // Imported themes from before chrome colors were added may not have
+        // these keys. Derive every missing chrome value from the active
+        // theme's own palette instead of borrowing Scout Default's gray-blue.
+        const QString chromeBackground = themeColor(QStringLiteral("chromeBackground"), background);
+        const QString chromeText = themeColor(QStringLiteral("chromeText"), foreground);
+        const QString chromeAccent = themeColor(QStringLiteral("chromeAccent"), border);
+        const QString chromeBorder = themeColor(QStringLiteral("chromeBorder"), border);
         // Older imported themes may not have alternateBackground yet. Derive
         // it from that theme's own surface; never borrow another theme's
         // accent or alternate color.
@@ -1755,6 +1758,19 @@ void MainWindow::applyTheme(bool dark)
         }
         const QString readableSelectionTextName = readableSelectionText.name();
         QPalette themedPalette = qApp->palette();
+        // Keep native frames, splitters, and scroll-area edges on the same
+        // palette as the active theme instead of retaining the prior theme's
+        // green-gray platform roles.
+        const QColor chromeSurface(chromeBackground);
+        const QColor chromeForeground(chromeText);
+        const QColor chromeEdge(chromeBorder);
+        themedPalette.setColor(QPalette::Window, chromeSurface);
+        themedPalette.setColor(QPalette::WindowText, chromeForeground);
+        themedPalette.setColor(QPalette::Button, chromeSurface);
+        themedPalette.setColor(QPalette::ButtonText, chromeForeground);
+        themedPalette.setColor(QPalette::Mid, chromeEdge);
+        themedPalette.setColor(QPalette::Dark, chromeEdge.darker(115));
+        themedPalette.setColor(QPalette::Shadow, chromeEdge.darker(135));
         themedPalette.setColor(QPalette::Base, QColor(background));
         themedPalette.setColor(QPalette::AlternateBase, QColor(alternate));
         themedPalette.setColor(QPalette::Text, QColor(foreground));
@@ -1769,6 +1785,7 @@ void MainWindow::applyTheme(bool dark)
         m_reader->setStyleSheet(QString());
         m_articles->setPalette(themedPalette);
         m_groups->setPalette(themedPalette);
+        qApp->setPalette(themedPalette);
         // Do not set QTreeWidget::item color here. Per-row foreground brushes
         // carry read/unread state and a stylesheet color overrides them on
         // several Qt platform styles.
