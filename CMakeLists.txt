@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(Scout VERSION 0.1.4 LANGUAGES CXX)
+project(Scout VERSION 0.1.5 LANGUAGES CXX)
 
 configure_file(
     "${CMAKE_CURRENT_SOURCE_DIR}/src/app/version.h.in"
@@ -50,6 +50,10 @@ if(APPLE)
     )
 endif()
 
+add_library(scout_i18n src/i18n/language.cpp src/i18n/language.h translations/translations.qrc)
+target_include_directories(scout_i18n PUBLIC src)
+target_link_libraries(scout_i18n PUBLIC Qt6::Core)
+
 add_library(scout_core
     src/core/article.h
     src/core/article.cpp
@@ -66,7 +70,7 @@ add_library(scout_core
     src/binaries/decoder.h
     src/binaries/decoder.cpp
 )
-target_include_directories(scout_core PUBLIC src)
+target_include_directories(scout_core PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_link_libraries(scout_core PUBLIC Qt6::Core Qt6::Network Qt6::Sql)
 
 add_executable(scout WIN32 MACOSX_BUNDLE
@@ -79,9 +83,10 @@ add_executable(scout WIN32 MACOSX_BUNDLE
     scout.icns
 )
 if(WIN32)
-    target_sources(scout PRIVATE scout.rc scout.ico)
+    configure_file(src/app/version.rc.in "${CMAKE_CURRENT_BINARY_DIR}/generated/scout_version.rc" @ONLY)
+    target_sources(scout PRIVATE scout.rc scout.ico "${CMAKE_CURRENT_BINARY_DIR}/generated/scout_version.rc")
 endif()
-target_link_libraries(scout PRIVATE scout_core Qt6::Widgets)
+target_link_libraries(scout PRIVATE scout_core scout_i18n Qt6::Widgets)
 target_include_directories(scout PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 set_target_properties(scout PROPERTIES
     MACOSX_BUNDLE_GUI_IDENTIFIER "com.scout.newsreader"
@@ -92,8 +97,36 @@ set_target_properties(scout PROPERTIES
     MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/src/app/Info.plist.in"
 )
 set_source_files_properties(scout.icns PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+target_sources(scout PRIVATE translations/qt/COPYRIGHT translations/qt/LICENSE.GPL3)
+set_source_files_properties(translations/qt/COPYRIGHT translations/qt/LICENSE.GPL3 PROPERTIES MACOSX_PACKAGE_LOCATION Resources/licenses)
+install(FILES translations/qt/COPYRIGHT translations/qt/LICENSE.GPL3 DESTINATION share/doc/scout/qt-translations)
 
 enable_testing()
+# Native desktop backends exercise real font metrics and completion-popup
+# focus behavior on Windows and macOS. Linux CI can use the offscreen backend.
+set(SCOUT_TEST_PLATFORM offscreen)
+if(WIN32)
+    set(SCOUT_TEST_PLATFORM windows)
+elseif(APPLE)
+    set(SCOUT_TEST_PLATFORM cocoa)
+endif()
+add_executable(scout_refresh_tests tests/test_refresh.cpp src/gui/settingsdialog.cpp src/gui/settingsdialog.h src/gui/mainwindow.cpp src/gui/mainwindow.h scout.qrc)
+target_link_libraries(scout_refresh_tests PRIVATE scout_core scout_i18n Qt6::Widgets Qt6::Test)
+add_test(NAME scout_refresh_tests COMMAND scout_refresh_tests)
+set_tests_properties(scout_refresh_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=${SCOUT_TEST_PLATFORM}" TIMEOUT 90)
+
+add_executable(scout_language_tests tests/test_language.cpp src/gui/settingsdialog.cpp src/gui/settingsdialog.h src/gui/mainwindow.cpp src/gui/mainwindow.h scout.qrc)
+target_link_libraries(scout_language_tests PRIVATE scout_core scout_i18n Qt6::Widgets Qt6::Test)
+target_compile_definitions(scout_language_tests PRIVATE SCOUT_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+add_test(NAME scout_language_tests COMMAND scout_language_tests)
+set_tests_properties(scout_language_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=${SCOUT_TEST_PLATFORM}" TIMEOUT 90)
+
+add_executable(scout_settings_tests tests/test_settings.cpp src/gui/settingsdialog.cpp src/gui/settingsdialog.h)
+target_include_directories(scout_settings_tests PRIVATE src)
+target_link_libraries(scout_settings_tests PRIVATE scout_i18n Qt6::Widgets Qt6::Network Qt6::Test)
+add_test(NAME scout_settings_tests COMMAND scout_settings_tests)
+set_tests_properties(scout_settings_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=${SCOUT_TEST_PLATFORM}")
+
 add_executable(scout_article_tests tests/test_article.cpp)
 target_link_libraries(scout_article_tests PRIVATE scout_core Qt6::Test)
 add_test(NAME scout_article_tests COMMAND scout_article_tests)

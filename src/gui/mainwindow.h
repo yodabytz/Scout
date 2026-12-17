@@ -27,6 +27,7 @@ class QAction;
 
 class MainWindow final : public QMainWindow {
     Q_OBJECT
+    friend class RefreshTest;
 public:
     explicit MainWindow(QWidget *parent = nullptr);
 
@@ -58,6 +59,7 @@ private slots:
     void markGroupRead();
     void catchUpGroup();
     void retrieveAllGroupHeaders();
+    void loadOlderArticles();
     void sampleRecentHeaders();
     void jumpToMessageId();
     void openMessageId(const QString &messageId, bool forceRefresh = false);
@@ -93,6 +95,8 @@ private:
     QString databaseGroup(const QString &group) const;
     bool isSubscribed(const QString &group) const;
     void updateGroupSubscriptionUi(QTreeWidgetItem *item);
+    void refreshGroupRow(const QString &group);
+    void applyHeaders(const QString &group, const QVector<ArticleHeader> &headers, bool alreadyCached, bool cacheOnly = false);
     void pruneSubscriptionsToDirectory();
     void loadScoreRules();
     void persistScoreRules();
@@ -118,9 +122,11 @@ private:
     QStringList m_allGroups;
     int m_groupInsertIndex = 0;
     int m_groupSearchGeneration = 0;
+    quint64 m_articleRenderGeneration = 0;
     Database *m_database;
     NntpClient *m_client;
     QString m_currentGroup;
+    QString m_displayedGroup;
     QVector<ArticleHeader> m_currentHeaders;
     Article m_currentArticle;
     bool m_showAllHeaders = false;
@@ -134,7 +140,6 @@ private:
     bool m_userSelectedGroup = false;
     bool m_recentSampleOnly = false;
     bool m_applyRulesToCurrentView = false;
-    bool m_pendingInitialHeaderPrompt = false;
     qint64 m_lastServerLow = 0;
     qint64 m_lastServerHigh = 0;
     int m_articleSortColumn = 5;

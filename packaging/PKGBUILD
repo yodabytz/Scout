@@ -1,5 +1,5 @@
 pkgname=scout
-pkgver=0.1.4
+pkgver=0.1.5
 pkgrel=1
 pkgdesc='Cross-platform graphical Usenet newsreader'
 arch=('x86_64')
@@ -7,6 +7,7 @@ url='https://cerberix.org/extras/scout/'
 license=('custom')
 depends=('qt6-base' 'sqlite')
 makedepends=('cmake' 'ninja')
+options=('!debug')
 source=("scout-${pkgver}.tar.gz")
 sha256sums=('SKIP')
 

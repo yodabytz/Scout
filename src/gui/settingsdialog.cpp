@@ -1,4 +1,6 @@
 #include "settingsdialog.h"
+#include "i18n/language.h"
+#include <QMessageBox>
 
 #include <QCheckBox>
 #include <QDialogButtonBox>
@@ -9,6 +11,8 @@
 #include <QLabel>
 #include <QListWidget>
 #include <QLineEdit>
+#include <QPlainTextEdit>
+#include <QFontDatabase>
 #include <QPushButton>
 #include <QSettings>
 #include <QSignalBlocker>
@@ -24,7 +28,7 @@
 SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent)
 {
     setWindowTitle(tr("Scout Settings"));
-    resize(760, 500);
+    resize(1040, 650);
     m_host = new QLineEdit(this); m_host->setPlaceholderText(tr("news.example.com"));
     m_port = new QSpinBox(this); m_port->setRange(1, 65535); m_port->setValue(563);
     m_tls = new QCheckBox(tr("Use TLS"), this); m_tls->setChecked(true);
@@ -33,21 +37,36 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent)
     m_proxyType = new QComboBox(this); m_proxyType->addItem(tr("No proxy"), QStringLiteral("none")); m_proxyType->addItem(tr("SOCKS5"), QStringLiteral("socks5")); m_proxyType->addItem(tr("HTTP CONNECT"), QStringLiteral("http"));
     m_proxyHost = new QLineEdit(this); m_proxyPort = new QSpinBox(this); m_proxyPort->setRange(1, 65535); m_proxyPort->setValue(1080);
     m_profileName = new QLineEdit(this); m_profileName->setPlaceholderText(tr("Personal, work, or provider name"));
-    m_from = new QLineEdit(this); m_realName = new QLineEdit(this); m_organization = new QLineEdit(this); m_signature = new QLineEdit(this); m_signature->setPlaceholderText(tr("Optional signature text")); m_xface = new QLineEdit(this); m_xface->setPlaceholderText(tr("Optional encoded X-Face value")); m_connectOnStartup = new QCheckBox(tr("Connect and retrieve headers on Scout startup"), this);
+    m_from = new QLineEdit(this); m_realName = new QLineEdit(this); m_organization = new QLineEdit(this); m_signature = new QPlainTextEdit(this);
+    m_signature->setPlaceholderText(tr("Optional signature text. Press Enter for a new line."));
+    m_signature->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    m_signature->setMinimumHeight(110);
+    m_signature->setTabChangesFocus(true); m_xface = new QLineEdit(this); m_xface->setPlaceholderText(tr("Optional encoded X-Face value")); m_connectOnStartup = new QCheckBox(tr("Connect and retrieve headers on Scout startup"), this);
+    // macOS defaults to centered, non-growing form fields. Use the full pane.
+    const auto expandForm = [](QFormLayout *form) {
+        form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+        form->setFormAlignment(Qt::AlignLeft | Qt::AlignTop);
+        form->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    };
     auto *serverForm = new QFormLayout;
+    expandForm(serverForm);
     serverForm->addRow(tr("Server:"), m_host); serverForm->addRow(tr("Port:"), m_port);
     serverForm->addRow(QString(), m_tls); serverForm->addRow(tr("Username:"), m_user); serverForm->addRow(tr("Password:"), m_password);
-    auto *proxy = new QGroupBox(tr("Proxy"), this); auto *proxyForm = new QFormLayout(proxy);
+    auto *proxy = new QGroupBox(tr("Proxy"), this); auto *proxyForm = new QFormLayout(proxy); expandForm(proxyForm);
     proxyForm->addRow(tr("Type:"), m_proxyType); proxyForm->addRow(tr("Host:"), m_proxyHost); proxyForm->addRow(tr("Port:"), m_proxyPort);
     auto *serverPage = new QWidget(this); auto *serverPageLayout = new QHBoxLayout(serverPage);
-    auto *savedPanel = new QWidget(serverPage); auto *savedLayout = new QVBoxLayout(savedPanel); savedLayout->setContentsMargins(0, 0, 8, 0);
+    auto *savedPanel = new QWidget(serverPage); savedPanel->setMaximumWidth(220); auto *savedLayout = new QVBoxLayout(savedPanel); savedLayout->setContentsMargins(0, 0, 8, 0);
     savedLayout->addWidget(new QLabel(tr("Saved servers"), savedPanel));
-    m_savedProfiles = new QListWidget(savedPanel); m_savedProfiles->setMinimumWidth(180); m_savedProfiles->setToolTip(tr("Select a saved server and profile")); savedLayout->addWidget(m_savedProfiles, 1);
+    m_savedProfiles = new QListWidget(savedPanel); m_savedProfiles->setMinimumWidth(180); m_savedProfiles->setToolTip(tr("Choose a profile to edit without changing the active server")); savedLayout->addWidget(m_savedProfiles, 1);
     auto *profileButtons = new QHBoxLayout; m_addProfile = new QPushButton(tr("New"), savedPanel); m_removeProfile = new QPushButton(tr("Remove"), savedPanel); profileButtons->addWidget(m_addProfile); profileButtons->addWidget(m_removeProfile); savedLayout->addLayout(profileButtons);
     auto *serverEditor = new QWidget(serverPage); auto *serverEditorLayout = new QVBoxLayout(serverEditor); serverEditorLayout->setContentsMargins(0, 0, 0, 0); serverEditorLayout->addWidget(new QLabel(tr("Connection details"), serverEditor)); serverEditorLayout->addLayout(serverForm); serverEditorLayout->addWidget(proxy); serverEditorLayout->addStretch();
     serverPageLayout->addWidget(savedPanel); serverPageLayout->addWidget(serverEditor, 1);
 
-    auto *profilePage = new QWidget(this); auto *profilePageLayout = new QVBoxLayout(profilePage); auto *profileForm = new QFormLayout;
+    auto *profilePage = new QWidget(this); auto *profilePageLayout = new QVBoxLayout(profilePage); auto *profileForm = new QFormLayout; expandForm(profileForm);
+    m_editProfile = new QComboBox(profilePage);
+    m_editProfile->setObjectName(QStringLiteral("editProfileSelector"));
+    m_editProfile->setToolTip(tr("Choose the profile to edit without switching the active server"));
+    profileForm->addRow(tr("Profile:"), m_editProfile);
     profileForm->addRow(tr("Profile name:"), m_profileName);
     profileForm->addRow(tr("From address:"), m_from); profileForm->addRow(tr("Real name:"), m_realName); profileForm->addRow(tr("Organization:"), m_organization); profileForm->addRow(tr("Signature:"), m_signature); profileForm->addRow(tr("X-Face:"), m_xface);
     profilePageLayout->addLayout(profileForm);
@@ -96,16 +115,50 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent)
     writingLayout->addStretch();
     auto *advancedPage = new QWidget(this); auto *advancedLayout = new QVBoxLayout(advancedPage); advancedLayout->addWidget(new QLabel(tr("Advanced"), advancedPage)); advancedLayout->addWidget(new QLabel(tr("Connection diagnostics are available from Help → Open Log Folder."), advancedPage)); advancedLayout->addStretch();
 
-    m_sections = new QListWidget(this); m_sections->addItems({tr("Servers"), tr("Profiles"), tr("Reading"), tr("Look & Feel"), tr("Posting"), tr("Writing"), tr("Advanced")}); m_sections->setFixedWidth(125); m_sections->setCurrentRow(0);
-    m_pages = new QStackedWidget(this); m_pages->addWidget(serverPage); m_pages->addWidget(profilePage); m_pages->addWidget(readingPage); m_pages->addWidget(lookPage); m_pages->addWidget(postingPage); m_pages->addWidget(writingPage); m_pages->addWidget(advancedPage);
+    auto *languagePage = new QWidget(this);
+    auto *languageLayout = new QVBoxLayout(languagePage);
+    auto *languageForm = new QFormLayout;
+    expandForm(languageForm);
+    m_language = new QComboBox(languagePage);
+    m_language->setObjectName(QStringLiteral("interfaceLanguage"));
+    m_language->addItem(tr("Use system language"), QStringLiteral("system"));
+    m_language->addItem(QStringLiteral("English"), QStringLiteral("en"));
+    m_language->addItem(QStringLiteral("Italiano"), QStringLiteral("it"));
+    m_language->addItem(QStringLiteral("Español"), QStringLiteral("es"));
+    m_language->addItem(QStringLiteral("Deutsch"), QStringLiteral("de"));
+    const int languageIndex = m_language->findData(ScoutLanguage::preference());
+    m_language->setCurrentIndex(languageIndex < 0 ? 0 : languageIndex);
+    languageForm->addRow(tr("Interface language:"), m_language);
+    languageLayout->addLayout(languageForm);
+    auto *languageHelp = new QLabel(tr("Changes take effect after restarting Scout. This changes the interface, not posts, profiles, or spelling dictionaries. Missing translations use English."), languagePage);
+    languageHelp->setWordWrap(true);
+    languageLayout->addWidget(languageHelp);
+    languageLayout->addStretch();
+
+    m_sections = new QListWidget(this); m_sections->addItems({tr("Servers"), tr("Profiles"), tr("Reading"), tr("Look & Feel"), tr("Posting"), tr("Writing"), tr("Language"), tr("Advanced")});  m_sections->setMinimumWidth(145); m_sections->setMaximumWidth(200); m_sections->setCurrentRow(0);
+    m_pages = new QStackedWidget(this); m_pages->addWidget(serverPage); m_pages->addWidget(profilePage); m_pages->addWidget(readingPage); m_pages->addWidget(lookPage); m_pages->addWidget(postingPage); m_pages->addWidget(writingPage); m_pages->addWidget(languagePage); m_pages->addWidget(advancedPage);
     connect(m_sections, &QListWidget::currentRowChanged, m_pages, &QStackedWidget::setCurrentIndex);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
     connect(buttons, &QDialogButtonBox::accepted, this, &SettingsDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
     auto *content = new QHBoxLayout; content->addWidget(m_sections); content->addWidget(m_pages, 1);
     auto *layout = new QVBoxLayout(this); layout->addLayout(content, 1); layout->addWidget(buttons);
+    for (auto *label : findChildren<QLabel *>()) {
+        if (label->text().size() > 80) {
+            label->setWordWrap(true);
+            label->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        }
+    }
     QSettings settings; m_spellCheckEnabled->setChecked(settings.value(QStringLiteral("writing/spellCheckEnabled"), true).toBool()); m_dictionaryPath->setText(settings.value(QStringLiteral("writing/dictionaryPath")).toString()); const QString active = settings.value(QStringLiteral("activeProfile"), QStringLiteral("Default")).toString();
     refreshProfileList(); loadProfile(active);
+    connect(m_editProfile, &QComboBox::currentTextChanged, this, [this](const QString &name) {
+        if (name.isEmpty() || name == activeProfileName()) return;
+        saveProfile(activeProfileName());
+        loadProfile(name);
+        QSignalBlocker blocker(m_savedProfiles);
+        const auto matches = m_savedProfiles->findItems(name, Qt::MatchExactly);
+        if (!matches.isEmpty()) m_savedProfiles->setCurrentItem(matches.first());
+    });
     connect(m_savedProfiles, &QListWidget::currentTextChanged, this, [this](const QString &name) { if (name.isEmpty() || name == activeProfileName()) return; saveProfile(activeProfileName()); loadProfile(name); });
     connect(m_addProfile, &QPushButton::clicked, this, [this] { bool ok = false; const QString name = QInputDialog::getText(this, tr("New server profile"), tr("Profile name:"), QLineEdit::Normal, tr("New Server"), &ok).trimmed(); if (!ok || name.isEmpty()) return; saveProfile(activeProfileName()); QSettings settings; auto names = settings.value(QStringLiteral("profileNames"), QStringList{QStringLiteral("Default")}).toStringList(); if (!names.contains(name)) names << name; settings.setValue(QStringLiteral("profileNames"), names); settings.sync(); loadProfile(name); QSignalBlocker blocker(m_savedProfiles); refreshProfileList(); const auto matches = m_savedProfiles->findItems(name, Qt::MatchExactly); if (!matches.isEmpty()) m_savedProfiles->setCurrentItem(matches.first()); });
     connect(m_removeProfile, &QPushButton::clicked, this, [this] { const auto name = activeProfileName(); if (name.isEmpty() || name == QStringLiteral("Default")) return; QSettings settings; settings.remove(QStringLiteral("profiles/%1").arg(name)); auto names = settings.value(QStringLiteral("profileNames")).toStringList(); names.removeAll(name); settings.setValue(QStringLiteral("profileNames"), names); settings.sync(); refreshProfileList(); loadProfile(names.value(0, QStringLiteral("Default"))); });
@@ -141,14 +194,19 @@ quint16 SettingsDialog::proxyPort() const { return static_cast<quint16>(m_proxyP
 QString SettingsDialog::fromAddress() const { return m_from->text().trimmed(); }
 QString SettingsDialog::realName() const { return m_realName->text().trimmed(); }
 QString SettingsDialog::organization() const { return m_organization->text().trimmed(); }
-QString SettingsDialog::signature() const { return m_signature->text(); }
+QString SettingsDialog::signature() const { return m_signature->toPlainText(); }
 QString SettingsDialog::xface() const { return m_xface->text().trimmed(); }
 bool SettingsDialog::connectOnStartup() const { return m_connectOnStartup->isChecked(); }
 QString SettingsDialog::profileName() const { return m_profileName->text().trimmed().isEmpty() ? QStringLiteral("Default") : m_profileName->text().trimmed(); }
 
 void SettingsDialog::accept()
 {
-    const QString name = profileName(); saveProfile(name); QSettings settings; settings.setValue(QStringLiteral("writing/spellCheckEnabled"), m_spellCheckEnabled->isChecked()); settings.setValue(QStringLiteral("writing/dictionaryPath"), m_dictionaryPath->text().trimmed()); QStringList names = settings.value(QStringLiteral("profileNames")).toStringList(); if (!names.contains(name)) names << name; settings.setValue(QStringLiteral("profileNames"), names); settings.setValue(QStringLiteral("activeProfile"), name); settings.sync();
+    const QString name = profileName(); saveProfile(name); QSettings settings; settings.setValue(QStringLiteral("writing/spellCheckEnabled"), m_spellCheckEnabled->isChecked()); settings.setValue(QStringLiteral("writing/dictionaryPath"), m_dictionaryPath->text().trimmed()); QStringList names = settings.value(QStringLiteral("profileNames")).toStringList(); if (!names.contains(name)) names << name; settings.setValue(QStringLiteral("profileNames"), names); settings.sync();
+    const auto selectedLanguage = m_language->currentData().toString();
+    const bool languageChanged = selectedLanguage != ScoutLanguage::preference();
+    settings.setValue(QStringLiteral("interface/language"), selectedLanguage);
+    settings.sync();
+    if (languageChanged) QMessageBox::information(this, tr("Language saved"), tr("Restart Scout to use the selected language. Your profiles and messages are unchanged."));
     QDialog::accept();
 }
 
@@ -156,9 +214,11 @@ QString SettingsDialog::activeProfileName() const { return m_profileName->text()
 
 void SettingsDialog::loadProfile(const QString &name)
 {
+    { QSignalBlocker blocker(m_editProfile); m_editProfile->setCurrentText(name); }
+
     QSettings settings; const QString prefix = QStringLiteral("profiles/%1/").arg(name);
     auto value = [&](const QString &key, const QVariant &fallback = {}) { return settings.contains(prefix + key) ? settings.value(prefix + key) : settings.value(key, fallback); };
-    m_profileName->setText(name); m_host->setText(value(QStringLiteral("server/host")).toString()); m_port->setValue(value(QStringLiteral("server/port"), 563).toInt()); m_tls->setChecked(value(QStringLiteral("server/tls"), true).toBool()); m_user->setText(value(QStringLiteral("server/username")).toString()); m_password->setText(value(QStringLiteral("server/password")).toString()); m_proxyHost->setText(value(QStringLiteral("proxy/host")).toString()); m_proxyPort->setValue(value(QStringLiteral("proxy/port"), 1080).toInt()); m_from->setText(value(QStringLiteral("profile/from")).toString()); m_realName->setText(value(QStringLiteral("profile/realName")).toString()); m_organization->setText(value(QStringLiteral("profile/organization")).toString()); m_signature->setText(value(QStringLiteral("profile/signature")).toString()); m_xface->setText(value(QStringLiteral("profile/xface")).toString()); m_connectOnStartup->setChecked(value(QStringLiteral("server/connectOnStartup"), false).toBool()); m_proxyType->setCurrentIndex(m_proxyType->findData(value(QStringLiteral("proxy/type"), QStringLiteral("none")).toString()));
+    m_profileName->setText(name); m_host->setText(value(QStringLiteral("server/host")).toString()); m_port->setValue(value(QStringLiteral("server/port"), 563).toInt()); m_tls->setChecked(value(QStringLiteral("server/tls"), true).toBool()); m_user->setText(value(QStringLiteral("server/username")).toString()); m_password->setText(value(QStringLiteral("server/password")).toString()); m_proxyHost->setText(value(QStringLiteral("proxy/host")).toString()); m_proxyPort->setValue(value(QStringLiteral("proxy/port"), 1080).toInt()); m_from->setText(value(QStringLiteral("profile/from")).toString()); m_realName->setText(value(QStringLiteral("profile/realName")).toString()); m_organization->setText(value(QStringLiteral("profile/organization")).toString()); m_signature->setPlainText(value(QStringLiteral("profile/signature")).toString()); m_xface->setText(value(QStringLiteral("profile/xface")).toString()); m_connectOnStartup->setChecked(value(QStringLiteral("server/connectOnStartup"), false).toBool()); m_proxyType->setCurrentIndex(m_proxyType->findData(value(QStringLiteral("proxy/type"), QStringLiteral("none")).toString()));
     m_customHeaders->setRowCount(0);
     const int count = settings.beginReadArray(prefix + QStringLiteral("profile/customHeaders"));
     for (int i = 0; i < count; ++i) {
@@ -193,5 +253,9 @@ void SettingsDialog::saveProfile(const QString &name)
 
 void SettingsDialog::refreshProfileList()
 {
-    QSettings settings; auto names = settings.value(QStringLiteral("profileNames"), QStringList{QStringLiteral("Default")}).toStringList(); if (names.isEmpty()) names << QStringLiteral("Default"); m_savedProfiles->clear(); m_savedProfiles->addItems(names); const auto active = settings.value(QStringLiteral("activeProfile"), QStringLiteral("Default")).toString(); const auto matches = m_savedProfiles->findItems(active, Qt::MatchExactly); if (!matches.isEmpty()) m_savedProfiles->setCurrentItem(matches.first());
+    QSignalBlocker profileBlocker(m_editProfile);
+    QSignalBlocker listBlocker(m_savedProfiles);
+    QSettings settings; auto names = settings.value(QStringLiteral("profileNames"), QStringList{QStringLiteral("Default")}).toStringList(); if (names.isEmpty()) names << QStringLiteral("Default");
+    m_editProfile->clear(); m_editProfile->addItems(names); m_editProfile->setCurrentText(activeProfileName());
+    m_savedProfiles->clear(); m_savedProfiles->addItems(names); const auto active = settings.value(QStringLiteral("activeProfile"), QStringLiteral("Default")).toString(); const auto matches = m_savedProfiles->findItems(active, Qt::MatchExactly); if (!matches.isEmpty()) m_savedProfiles->setCurrentItem(matches.first());
 }

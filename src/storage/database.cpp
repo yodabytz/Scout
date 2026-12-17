@@ -95,6 +95,7 @@ QStringList Database::cachedGroups() const
 
 bool Database::saveHeaders(const QString &group, const QVector<ArticleHeader> &headers)
 {
+    if (headers.isEmpty()) return true;
     if (!m_db.transaction()) { qCWarning(scoutDatabaseLog) << "Unable to begin header transaction" << m_db.lastError().text(); return false; }
     QSqlQuery query(m_db);
     // Update overview fields without replacing the row. INSERT OR REPLACE

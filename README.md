@@ -2,6 +2,9 @@
 
 Scout is a C++20/Qt 6 desktop Usenet reader inspired by Forté Agent and Pan.
 
+**Current release: 0.1.5.** [Release notes](RELEASE-NOTES.md) ·
+[Downloads for Windows, macOS Intel, and Linux](https://cerberix.org/extras/scout/).
+
 On Debian/Ubuntu, install Ninja, Qt 6, and the Qt SQLite plugin before building Scout:
 
 ```sh
@@ -18,6 +21,23 @@ ctest --test-dir build --output-on-failure
 ```
 
 The first working slice provides a Qt Widgets three-pane reader, SQLite persistence, newsgroup listing, XOVER header retrieval, on-demand ARTICLE retrieval, and a basic test suite. Configure a server from **Server → Configure…**.
+
+## Windows installer builds
+
+Install Qt 6.8.3 for MinGW, the matching MinGW toolchain, CMake, Ninja, and
+Inno Setup 6, then run from PowerShell:
+
+```powershell
+.\packaging\build-windows.ps1
+```
+
+Use the script's `-QtRoot`, `-CompilerRoot`, and `-InnoCompiler` parameters
+for different installation paths. The script builds Release, runs the tests
+with the native Windows platform plugin, bundles Qt and its SQLite/TLS plugins,
+and writes `build-windows\installer-output\Scout-<version>-Setup.exe`.
+The application and installer versions come from CMake. Building does not
+install or publish the result. This is a standard per-user installer, not
+a portable-data release.
 
 ## Themes
 
@@ -98,3 +118,9 @@ notarization credentials.
 The group directory, subscriptions, high-water marks and cached group state are
 scoped by profile and NNTP endpoint (host, port, TLS mode and username). This
 prevents one provider’s groups from appearing under another provider.
+
+## Interface languages
+
+Scout includes English, Italian, Spanish and German. Open **Server → Configure → Language**, choose a language (or the system language), save, and restart Scout. Interface translation is offline and built into the app. Posts, profile names and spelling dictionaries are not changed. Missing translations fall back to English.
+
+See [translations/README.md](translations/README.md) to contribute translations or add a language. Language catalogs, placeholder/HTML checks and UI regression tests are included in the source tree.

@@ -54,11 +54,15 @@ private:
     void sendCommand(const QByteArray &command, Operation operation);
     void startNextRequest();
     void finishRequest();
-    void finishResponse(const QList<QByteArray> &lines);
+    void finishResponse(QList<QByteArray> lines);
+    void scheduleRead();
     void beginConnection();
     void recoverConnection(const QString &reason);
     QSslSocket m_socket;
     QByteArray m_buffer;
+    bool m_readScheduled = false;
+    bool m_finishingResponse = false;
+    quint64 m_connectionGeneration = 0;
     QString m_group;
     QString m_user;
     QString m_password;

@@ -1,0 +1,11 @@
+<?xml version='1.0' encoding='utf-8'?>
+<RCC>
+  <qresource prefix="/i18n">
+    <file alias="scout_it.qm">scout_it.qm</file>
+    <file alias="qtbase_it.qm">qt/qtbase_it.qm</file>
+    <file alias="scout_es.qm">scout_es.qm</file>
+    <file alias="qtbase_es.qm">qt/qtbase_es.qm</file>
+    <file alias="scout_de.qm">scout_de.qm</file>
+    <file alias="qtbase_de.qm">qt/qtbase_de.qm</file>
+  </qresource>
+</RCC>

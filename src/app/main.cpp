@@ -1,5 +1,6 @@
 #include "gui/mainwindow.h"
 #include "scout_version.h"
+#include "i18n/language.h"
 
 #include <QApplication>
 #include <QDateTime>
@@ -39,6 +40,8 @@ int main(int argc, char **argv)
     QCoreApplication::setOrganizationName(QStringLiteral("Scout"));
     QCoreApplication::setApplicationName(QStringLiteral("Scout"));
     QCoreApplication::setApplicationVersion(QStringLiteral(SCOUT_VERSION_STRING));
+    ScoutLanguage language;
+    language.install(ScoutLanguage::preference());
     const auto logDir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
     QDir().mkpath(logDir);
     scoutLogFile = new QFile(logDir + QStringLiteral("/scout.log"), &app);

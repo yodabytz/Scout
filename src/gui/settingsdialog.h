@@ -4,6 +4,7 @@
 #include <QNetworkProxy>
 
 class QLineEdit;
+class QPlainTextEdit;
 class QSpinBox;
 class QCheckBox;
 class QComboBox;
@@ -44,6 +45,8 @@ private:
     QListWidget *m_sections;
     QStackedWidget *m_pages;
     QListWidget *m_savedProfiles;
+    QComboBox *m_editProfile;
+    QComboBox *m_language;
     QPushButton *m_addProfile;
     QPushButton *m_removeProfile;
     QLineEdit *m_host;
@@ -57,7 +60,7 @@ private:
     QLineEdit *m_from;
     QLineEdit *m_realName;
     QLineEdit *m_organization;
-    QLineEdit *m_signature;
+    QPlainTextEdit *m_signature;
     QLineEdit *m_xface;
     QCheckBox *m_connectOnStartup;
     QLineEdit *m_profileName;

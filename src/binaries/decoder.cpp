@@ -1,3 +1,4 @@
+#include <QCoreApplication>
 #include "decoder.h"
 
 #include <QCryptographicHash>
@@ -33,7 +34,7 @@ BinaryPart decodeYenc(const QByteArray &source)
     const auto lines = source.split('\n');
     int begin = -1;
     for (int i = 0; i < lines.size(); ++i) if (lines[i].startsWith("=ybegin")) { begin = i; break; }
-    if (begin < 0) { result.error = QStringLiteral("No yEnc header found"); return result; }
+    if (begin < 0) { result.error = QCoreApplication::translate("BinaryDecoder", "No yEnc header found"); return result; }
     const auto header = QString::fromLatin1(lines[begin]);
     // The yEnc filename may contain spaces. Capture the complete value to
     // the end of the =ybegin line instead of stopping at the first space.
@@ -45,7 +46,7 @@ BinaryPart decodeYenc(const QByteArray &source)
     result.total = totalMatch.hasMatch() ? totalMatch.captured(1).toInt() : 1;
     int end = -1;
     for (int i = begin + 1; i < lines.size(); ++i) if (lines[i].startsWith("=yend")) { end = i; break; }
-    if (end < 0) { result.error = QStringLiteral("Incomplete yEnc part"); return result; }
+    if (end < 0) { result.error = QCoreApplication::translate("BinaryDecoder", "Incomplete yEnc part"); return result; }
     qint64 partBegin = -1;
     qint64 partEnd = -1;
     for (int i = begin + 1; i < end; ++i) {
@@ -70,14 +71,14 @@ BinaryPart decodeYenc(const QByteArray &source)
         ? partEnd - partBegin + 1
         : (sizeMatch.hasMatch() ? sizeMatch.captured(1).toLongLong() : -1);
     if (expectedSize >= 0 && expectedSize != result.data.size()) {
-        result.error = QStringLiteral("yEnc size check failed (expected %1 bytes, decoded %2)").arg(expectedSize).arg(result.data.size());
+        result.error = QCoreApplication::translate("BinaryDecoder", "yEnc size check failed (expected %1 bytes, decoded %2)").arg(expectedSize).arg(result.data.size());
         return result;
     }
     if (crcMatch.hasMatch()) {
         bool ok = false;
         const quint32 expectedCrc = crcMatch.captured(1).toUInt(&ok, 16);
         if (ok && expectedCrc != crc32(result.data)) {
-            result.error = QStringLiteral("yEnc CRC check failed (expected %1, decoded %2)")
+            result.error = QCoreApplication::translate("BinaryDecoder", "yEnc CRC check failed (expected %1, decoded %2)")
                 .arg(crcMatch.captured(1).toUpper()).arg(QString::number(crc32(result.data), 16).toUpper());
             return result;
         }
@@ -95,7 +96,7 @@ BinaryPart decodeUuencode(const QByteArray &source)
         if (lines[i].startsWith("begin ")) begin = i;
         if (begin >= 0 && lines[i].trimmed() == "end") { end = i; break; }
     }
-    if (begin < 0 || end < 0) { result.error = QStringLiteral("No complete uuencoded part found"); return result; }
+    if (begin < 0 || end < 0) { result.error = QCoreApplication::translate("BinaryDecoder", "No complete uuencoded part found"); return result; }
     const auto header = lines[begin].trimmed().split(' ');
     result.filename = header.size() >= 3 ? QString::fromLocal8Bit(header.at(2)) : QStringLiteral("attachment.bin");
     for (int i = begin + 1; i < end; ++i) {
@@ -114,10 +115,10 @@ BinaryPart decodeUuencode(const QByteArray &source)
 
 QByteArray joinBinaryParts(const QVector<BinaryPart> &parts, QString *error)
 {
-    if (parts.isEmpty()) { if (error) *error = QStringLiteral("No parts"); return {}; }
+    if (parts.isEmpty()) { if (error) *error = QCoreApplication::translate("BinaryDecoder", "No parts"); return {}; }
     QVector<BinaryPart> sorted = parts;
     std::sort(sorted.begin(), sorted.end(), [](const auto &a, const auto &b) { return a.part < b.part; });
     const int total = sorted.first().total;
-    for (int i = 0; i < sorted.size(); ++i) if (!sorted[i].valid || sorted[i].part != i + 1 || sorted[i].total != total) { if (error) *error = QStringLiteral("Missing or invalid binary part"); return {}; }
+    for (int i = 0; i < sorted.size(); ++i) if (!sorted[i].valid || sorted[i].part != i + 1 || sorted[i].total != total) { if (error) *error = QCoreApplication::translate("BinaryDecoder", "Missing or invalid binary part"); return {}; }
     QByteArray result; for (const auto &part : sorted) result += part.data; return result;
 }
