@@ -1,4 +1,6 @@
 #include "settingsdialog.h"
+#include "core/article.h"
+#include <QScrollArea>
 #include "i18n/language.h"
 #include <QMessageBox>
 
@@ -38,9 +40,10 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent)
     m_proxyHost = new QLineEdit(this); m_proxyPort = new QSpinBox(this); m_proxyPort->setRange(1, 65535); m_proxyPort->setValue(1080);
     m_profileName = new QLineEdit(this); m_profileName->setPlaceholderText(tr("Personal, work, or provider name"));
     m_from = new QLineEdit(this); m_realName = new QLineEdit(this); m_organization = new QLineEdit(this); m_signature = new QPlainTextEdit(this);
+    m_signature->setObjectName(QStringLiteral("profileSignature"));
     m_signature->setPlaceholderText(tr("Optional signature text. Press Enter for a new line."));
     m_signature->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
-    m_signature->setMinimumHeight(110);
+    m_signature->setFixedHeight(110);
     m_signature->setTabChangesFocus(true); m_xface = new QLineEdit(this); m_xface->setPlaceholderText(tr("Optional encoded X-Face value")); m_connectOnStartup = new QCheckBox(tr("Connect and retrieve headers on Scout startup"), this);
     // macOS defaults to centered, non-growing form fields. Use the full pane.
     const auto expandForm = [](QFormLayout *form) {
@@ -69,6 +72,33 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent)
     profileForm->addRow(tr("Profile:"), m_editProfile);
     profileForm->addRow(tr("Profile name:"), m_profileName);
     profileForm->addRow(tr("From address:"), m_from); profileForm->addRow(tr("Real name:"), m_realName); profileForm->addRow(tr("Organization:"), m_organization); profileForm->addRow(tr("Signature:"), m_signature); profileForm->addRow(tr("X-Face:"), m_xface);
+    m_replyIntroduction = new QPlainTextEdit(profilePage);
+    m_replyIntroduction->setObjectName(QStringLiteral("replyIntroduction"));
+    m_replyIntroduction->setTabChangesFocus(true);
+    m_replyIntroduction->setFixedHeight(76);
+    m_replyIntroduction->setPlaceholderText(tr("Leave blank to omit the reply introduction."));
+    profileForm->addRow(tr("Reply introduction:"), m_replyIntroduction);
+    auto *introHelp = new QLabel(tr("Use {name}, {author} (name and address), {email}, {subject}, {message-id}, {date}, {time}, or {timezone}. Date codes: %d day, %m month, %Y year, %y short year; %H hour, %I 12-hour, %M minute, %S second, %p AM/PM, %z UTC offset; %a/%A weekday, %b/%B month name. %% gives a percent sign. Dates use the original article’s time and timezone. Blank disables the introduction."), profilePage);
+    introHelp->setWordWrap(true);
+    profileForm->addRow(QString(), introHelp);
+    auto *introPreview = new QLabel(tr("No reply introduction"), profilePage);
+    introPreview->setObjectName(QStringLiteral("replyIntroductionPreview"));
+    introPreview->setTextFormat(Qt::PlainText);
+    introPreview->setWordWrap(true);
+    introPreview->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    profileForm->addRow(tr("Example:"), introPreview);
+    connect(m_replyIntroduction, &QPlainTextEdit::textChanged, this, [this, introPreview] {
+        ArticleHeader sample;
+        sample.author = QStringLiteral("Alex Example <alex@example.org>");
+        sample.subject = tr("An example discussion");
+        sample.messageId = QStringLiteral("<example@example.org>");
+        sample.date = QDateTime::fromString(QStringLiteral("2026-12-18T14:05:09+00:00"), Qt::ISODate);
+        const auto text = formatReplyIntroduction(m_replyIntroduction->toPlainText(), sample);
+        introPreview->setText(text.trimmed().isEmpty() ? tr("No reply introduction") : text);
+    });
+    auto *resetIntro = new QPushButton(tr("Reset introduction"), profilePage);
+    connect(resetIntro, &QPushButton::clicked, this, [this] { m_replyIntroduction->setPlainText(defaultReplyIntroduction()); });
+    profileForm->addRow(QString(), resetIntro);
     profilePageLayout->addLayout(profileForm);
     profilePageLayout->addWidget(new QLabel(tr("These identity values are used when posting or replying from the selected server profile."), profilePage));
     auto *customHeadersBox = new QGroupBox(tr("Custom outgoing headers"), profilePage);
@@ -99,7 +129,13 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent)
     connect(removeCustomHeader, &QPushButton::clicked, this, [this] {
         if (m_customHeaders->currentRow() >= 0) m_customHeaders->removeRow(m_customHeaders->currentRow());
     });
-    auto *readingPage = new QWidget(this); auto *readingLayout = new QVBoxLayout(readingPage); readingLayout->addWidget(new QLabel(tr("Reading"), readingPage)); readingLayout->addWidget(new QLabel(tr("Header retrieval, threading and article appearance can be adjusted from the main View menu and toolbar."), readingPage)); readingLayout->addWidget(m_connectOnStartup); readingLayout->addStretch();
+    auto *readingPage = new QWidget(this); auto *readingLayout = new QVBoxLayout(readingPage); readingLayout->addWidget(new QLabel(tr("Reading"), readingPage)); readingLayout->addWidget(new QLabel(tr("Header retrieval, threading and article appearance can be adjusted from the main View menu and toolbar."), readingPage)); readingLayout->addWidget(m_connectOnStartup);
+    auto *syncCrossposts = new QCheckBox(tr("Synchronize read state for cross-posted articles"), readingPage);
+    syncCrossposts->setToolTip(tr("Reading a cross-posted article in one subscribed group marks the same Message-ID read in your other subscribed groups."));
+    syncCrossposts->setChecked(QSettings().value(QStringLiteral("reading/synchronizeCrosspostReadState"), true).toBool());
+    readingLayout->addWidget(syncCrossposts);
+    connect(this, &QDialog::accepted, this, [syncCrossposts] { QSettings().setValue(QStringLiteral("reading/synchronizeCrosspostReadState"), syncCrossposts->isChecked()); });
+    readingLayout->addStretch();
     auto *lookPage = new QWidget(this); auto *lookLayout = new QVBoxLayout(lookPage); lookLayout->addWidget(new QLabel(tr("Look & Feel"), lookPage)); lookLayout->addWidget(new QLabel(tr("Use View → Customize Theme to change fonts, quote colors, header colors and light/dark appearance."), lookPage)); lookLayout->addStretch();
     auto *postingPage = new QWidget(this); auto *postingLayout = new QVBoxLayout(postingPage); postingLayout->addWidget(new QLabel(tr("Posting"), postingPage)); postingLayout->addWidget(new QLabel(tr("Posting identities and server selection are managed on the Profiles and Servers pages."), postingPage)); postingLayout->addStretch();
     auto *writingPage = new QWidget(this); auto *writingLayout = new QVBoxLayout(writingPage);
@@ -136,7 +172,7 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent)
     languageLayout->addStretch();
 
     m_sections = new QListWidget(this); m_sections->addItems({tr("Servers"), tr("Profiles"), tr("Reading"), tr("Look & Feel"), tr("Posting"), tr("Writing"), tr("Language"), tr("Advanced")});  m_sections->setMinimumWidth(145); m_sections->setMaximumWidth(200); m_sections->setCurrentRow(0);
-    m_pages = new QStackedWidget(this); m_pages->addWidget(serverPage); m_pages->addWidget(profilePage); m_pages->addWidget(readingPage); m_pages->addWidget(lookPage); m_pages->addWidget(postingPage); m_pages->addWidget(writingPage); m_pages->addWidget(languagePage); m_pages->addWidget(advancedPage);
+    m_pages = new QStackedWidget(this); m_pages->addWidget(serverPage); m_pages->addWidget([&] { auto *scroll = new QScrollArea(this); scroll->setWidgetResizable(true); scroll->setFrameShape(QFrame::NoFrame); scroll->setWidget(profilePage); return scroll; }()); m_pages->addWidget(readingPage); m_pages->addWidget(lookPage); m_pages->addWidget(postingPage); m_pages->addWidget(writingPage); m_pages->addWidget(languagePage); m_pages->addWidget(advancedPage);
     connect(m_sections, &QListWidget::currentRowChanged, m_pages, &QStackedWidget::setCurrentIndex);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
     connect(buttons, &QDialogButtonBox::accepted, this, &SettingsDialog::accept);
@@ -219,6 +255,7 @@ void SettingsDialog::loadProfile(const QString &name)
     QSettings settings; const QString prefix = QStringLiteral("profiles/%1/").arg(name);
     auto value = [&](const QString &key, const QVariant &fallback = {}) { return settings.contains(prefix + key) ? settings.value(prefix + key) : settings.value(key, fallback); };
     m_profileName->setText(name); m_host->setText(value(QStringLiteral("server/host")).toString()); m_port->setValue(value(QStringLiteral("server/port"), 563).toInt()); m_tls->setChecked(value(QStringLiteral("server/tls"), true).toBool()); m_user->setText(value(QStringLiteral("server/username")).toString()); m_password->setText(value(QStringLiteral("server/password")).toString()); m_proxyHost->setText(value(QStringLiteral("proxy/host")).toString()); m_proxyPort->setValue(value(QStringLiteral("proxy/port"), 1080).toInt()); m_from->setText(value(QStringLiteral("profile/from")).toString()); m_realName->setText(value(QStringLiteral("profile/realName")).toString()); m_organization->setText(value(QStringLiteral("profile/organization")).toString()); m_signature->setPlainText(value(QStringLiteral("profile/signature")).toString()); m_xface->setText(value(QStringLiteral("profile/xface")).toString()); m_connectOnStartup->setChecked(value(QStringLiteral("server/connectOnStartup"), false).toBool()); m_proxyType->setCurrentIndex(m_proxyType->findData(value(QStringLiteral("proxy/type"), QStringLiteral("none")).toString()));
+    m_replyIntroduction->setPlainText(settings.value(prefix + QStringLiteral("profile/replyIntroduction"), defaultReplyIntroduction()).toString());
     m_customHeaders->setRowCount(0);
     const int count = settings.beginReadArray(prefix + QStringLiteral("profile/customHeaders"));
     for (int i = 0; i < count; ++i) {
@@ -238,7 +275,7 @@ void SettingsDialog::saveProfile(const QString &name)
     // A password editor may be intentionally left blank while changing other
     // settings. Do not silently erase an existing credential in that case.
     if (!password().isEmpty() || !settings.contains(prefix + QStringLiteral("server/password"))) settings.setValue(prefix + QStringLiteral("server/password"), password());
-    settings.setValue(prefix + QStringLiteral("proxy/type"), proxyType()); settings.setValue(prefix + QStringLiteral("proxy/host"), proxyHost()); settings.setValue(prefix + QStringLiteral("proxy/port"), proxyPort()); settings.setValue(prefix + QStringLiteral("profile/from"), fromAddress()); settings.setValue(prefix + QStringLiteral("profile/realName"), realName()); settings.setValue(prefix + QStringLiteral("profile/organization"), organization()); settings.setValue(prefix + QStringLiteral("profile/signature"), signature()); settings.setValue(prefix + QStringLiteral("profile/xface"), xface()); settings.setValue(prefix + QStringLiteral("server/connectOnStartup"), connectOnStartup());
+    settings.setValue(prefix + QStringLiteral("proxy/type"), proxyType()); settings.setValue(prefix + QStringLiteral("proxy/host"), proxyHost()); settings.setValue(prefix + QStringLiteral("proxy/port"), proxyPort()); settings.setValue(prefix + QStringLiteral("profile/from"), fromAddress()); settings.setValue(prefix + QStringLiteral("profile/realName"), realName()); settings.setValue(prefix + QStringLiteral("profile/organization"), organization()); settings.setValue(prefix + QStringLiteral("profile/signature"), signature()); settings.setValue(prefix + QStringLiteral("profile/replyIntroduction"), m_replyIntroduction->toPlainText()); settings.setValue(prefix + QStringLiteral("profile/xface"), xface()); settings.setValue(prefix + QStringLiteral("server/connectOnStartup"), connectOnStartup());
     settings.beginWriteArray(prefix + QStringLiteral("profile/customHeaders"));
     int saved = 0;
     for (int row = 0; row < m_customHeaders->rowCount(); ++row) {

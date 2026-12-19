@@ -1,0 +1,30 @@
+# Maintainer: yodabytz <hello@cerberix.org>
+pkgname=scout
+pkgver=0.1.6
+pkgrel=1
+pkgdesc='Cross-platform graphical Usenet newsreader'
+arch=('x86_64')
+url='https://cerberix.org/extras/scout/'
+license=('custom')
+depends=('qt6-base' 'sqlite')
+makedepends=('cmake' 'ninja')
+source=("scout-${pkgver}.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+    cmake -S "${srcdir}/Scout-${pkgver}" -B build -G Ninja \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX=/usr \
+        -DCMAKE_INSTALL_LIBEXECDIR=lib
+    cmake --build build
+}
+
+check() {
+    ctest --test-dir build --output-on-failure
+}
+
+package() {
+    DESTDIR="${pkgdir}" cmake --install build
+    install -Dm644 "${srcdir}/Scout-${pkgver}/README.md" \
+        "${pkgdir}/usr/share/licenses/${pkgname}/README.md"
+}

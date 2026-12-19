@@ -29,6 +29,25 @@ private slots:
         QCOMPARE(loaded.body, QByteArray("direct body"));
         QCOMPARE(loadedGroup, QStringLiteral("test.group"));
     }
+
+    void synchronizesCrosspostReadState() {
+        if (!QSqlDatabase::isDriverAvailable(QStringLiteral("QSQLITE")))
+            QSKIP("Qt SQLite driver is not installed in this environment");
+        QTemporaryDir directory;
+        Database database;
+        QVERIFY(database.open(directory.filePath("crosspost.sqlite")));
+        QVERIFY(database.saveGroup("group.one"));
+        QVERIFY(database.saveGroup("group.two"));
+        ArticleHeader one; one.number = 10; one.messageId = "<same@example.com>";
+        ArticleHeader two; two.number = 20; two.messageId = "<same@example.com>";
+        QVERIFY(database.saveHeaders("group.one", {one}));
+        QVERIFY(database.saveHeaders("group.two", {two}));
+        QCOMPARE(database.unreadCount("group.one"), 1);
+        QCOMPARE(database.unreadCount("group.two"), 1);
+        QVERIFY(database.markMessageIdRead("<same@example.com>"));
+        QCOMPARE(database.unreadCount("group.one"), 0);
+        QCOMPARE(database.unreadCount("group.two"), 0);
+    }
 };
 
 QTEST_MAIN(DatabaseTest)

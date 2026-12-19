@@ -136,6 +136,18 @@ bool Database::markArticleRead(const QString &group, qint64 number, bool read)
     return ok;
 }
 
+bool Database::markMessageIdRead(const QString &messageId, bool read)
+{
+    if (!isValidMessageId(messageId)) return false;
+    QSqlQuery query(m_db);
+    query.prepare(QStringLiteral("UPDATE articles SET read=? WHERE message_id=?"));
+    query.addBindValue(read ? 1 : 0);
+    query.addBindValue(messageId);
+    const bool ok = query.exec();
+    if (!ok) qCWarning(scoutDatabaseLog) << "Marking cross-post read state failed" << messageId << query.lastError().text();
+    return ok;
+}
+
 bool Database::saveBody(const QString &messageId, const QByteArray &body)
 {
     QSqlQuery query(m_db);

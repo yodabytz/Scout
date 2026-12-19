@@ -1,4 +1,6 @@
 #include "gui/settingsdialog.h"
+#include "core/article.h"
+#include <QLabel>
 #include <QApplication>
 #include <QListWidget>
 #include <QComboBox>
@@ -10,6 +12,45 @@
 class SettingsTest : public QObject {
     Q_OBJECT
 private slots:
+    void replyIntroductionsBelongToProfiles() {
+        QTemporaryDir dir;
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, dir.path());
+        QSettings settings;
+        settings.setValue("profileNames", QStringList{"First", "Second"});
+        settings.setValue("activeProfile", "First");
+        settings.setValue("profiles/First/profile/replyIntroduction", "From {name} on %d/%m/%Y:");
+        {
+            SettingsDialog dialog;
+            auto *selector = dialog.findChild<QComboBox *>("editProfileSelector");
+            auto *editor = dialog.findChild<QPlainTextEdit *>("replyIntroduction");
+            auto *preview = dialog.findChild<QLabel *>("replyIntroductionPreview");
+            QVERIFY(selector); QVERIFY(editor); QVERIFY(preview);
+            QCOMPARE(editor->toPlainText(), QString("From {name} on %d/%m/%Y:"));
+            QCOMPARE(preview->text(), QString("From Alex Example on 18/12/2026:"));
+            editor->setPlainText("First custom\n{name}:");
+            selector->setCurrentText("Second");
+            QCOMPARE(editor->toPlainText(), defaultReplyIntroduction());
+            editor->clear();
+            selector->setCurrentText("First");
+            QCOMPARE(editor->toPlainText(), QString("First custom\n{name}:"));
+            QVERIFY(QMetaObject::invokeMethod(&dialog, "accept", Qt::DirectConnection));
+        }
+        SettingsDialog reopened;
+        reopened.findChild<QComboBox *>("editProfileSelector")->setCurrentText("Second");
+        QVERIFY(reopened.findChild<QPlainTextEdit *>("replyIntroduction")->toPlainText().isEmpty());
+        QCOMPARE(settings.value("activeProfile").toString(), QString("First"));
+        if (qEnvironmentVariableIsSet("SCOUT_UI_SCREENSHOTS")) {
+            for (auto *list : reopened.findChildren<QListWidget *>()) {
+                const auto matches = list->findItems("Profiles", Qt::MatchExactly);
+                if (!matches.isEmpty()) list->setCurrentItem(matches.first());
+            }
+            reopened.findChild<QComboBox *>("editProfileSelector")->setCurrentText("First");
+            reopened.show(); QTest::qWait(100);
+            reopened.grab().save("/tmp/scout-reply-introduction.png");
+        }
+    }
+
     void editInactiveProfileWithoutSwitchingServer() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
@@ -44,7 +85,7 @@ private slots:
             selector->setCurrentText("Second");
             QCOMPARE(dialog.signature(), QString("Second signature"));
             QCOMPARE(settings.value("activeProfile").toString(), QString("First"));
-            auto *editor = dialog.findChild<QPlainTextEdit *>();
+            auto *editor = dialog.findChild<QPlainTextEdit *>("profileSignature");
             QVERIFY(editor);
             editor->setPlainText("Second revised");
             editor->moveCursor(QTextCursor::End);

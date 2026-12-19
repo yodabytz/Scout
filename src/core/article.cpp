@@ -1,6 +1,7 @@
 #include "article.h"
 
 #include <QRegularExpression>
+#include <QLocale>
 
 QString decodeHeaderValue(const QByteArray &value)
 {
@@ -52,8 +53,25 @@ ArticleHeader parseOverviewLine(const QByteArray &line)
     result.references = decodeHeaderValue(fields.at(5));
     result.bytes = fields.at(6).toLongLong();
     result.lines = fields.at(7).toLongLong();
-    result.date = QDateTime::fromString(decodeHeaderValue(fields.at(3)), Qt::RFC2822Date);
+    result.date = parseArticleDate(decodeHeaderValue(fields.at(3)));
     return result;
+}
+
+QDateTime parseArticleDate(const QString &value)
+{
+    const auto text = value.trimmed();
+    auto date = QDateTime::fromString(text, Qt::RFC2822Date);
+    if (date.isValid()) return date;
+    date = QDateTime::fromString(text, Qt::ISODate);
+    if (date.isValid()) return date;
+    const auto match = QRegularExpression(QStringLiteral("(?:^|,\\s*)(\\d{1,2})\\s+([A-Za-z]{3})\\s+(\\d{4})\\s+(\\d{2}):(\\d{2})(?::(\\d{2}))?\\s*([+-])(\\d{2})(?::?(\\d{2}))?")).match(text);
+    if (!match.hasMatch()) return {};
+    const QString normalized = QStringLiteral("%1 %2 %3").arg(match.captured(1), match.captured(2), match.captured(3));
+    const auto parsedDate = QLocale::c().toDate(normalized, QStringLiteral("d MMM yyyy"));
+    const auto parsedTime = QTime(match.captured(4).toInt(), match.captured(5).toInt(), match.captured(6).isEmpty() ? 0 : match.captured(6).toInt());
+    const int offset = (match.captured(8).toInt() * 3600 + match.captured(9).toInt() * 60) * (match.captured(7) == QStringLiteral("-") ? -1 : 1);
+    if (!parsedDate.isValid() || !parsedTime.isValid()) return {};
+    return QDateTime(parsedDate, parsedTime, Qt::OffsetFromUTC, offset);
 }
 
 QString quoteText(const QString &text, const QString &prefix)
@@ -121,4 +139,63 @@ QStringList extractMessageIds(const QString &value)
         if (isValidMessageId(id)) result.append(id);
     }
     return result;
+}
+
+QString defaultReplyIntroduction()
+{
+    return QStringLiteral("On %Y-%m-%d at %H:%M, {name} wrote:");
+}
+
+QString formatReplyIntroduction(const QString &pattern, const ArticleHeader &article)
+{
+    QString name = article.author.trimmed();
+    QString email;
+    const auto address = QRegularExpression(QStringLiteral("^(.*?)<([^<>]+)>$")).match(name);
+    if (address.hasMatch()) {
+        name = address.captured(1).trimmed();
+        email = address.captured(2).trimmed();
+        if (name.startsWith(QLatin1Char('"')) && name.endsWith(QLatin1Char('"'))) name = name.mid(1, name.size() - 2);
+        if (name.isEmpty()) name = email;
+    } else if (name.contains(QLatin1Char('@'))) email = name;
+    const QMap<QString, QString> values{
+        {QStringLiteral("{name}"), name}, {QStringLiteral("{author}"), article.author},
+        {QStringLiteral("{email}"), email}, {QStringLiteral("{subject}"), article.subject},
+        {QStringLiteral("{message-id}"), article.messageId},
+        {QStringLiteral("{date}"), article.date.isValid() ? article.date.toString(Qt::ISODate) : QString()},
+        {QStringLiteral("{time}"), article.date.isValid() ? article.date.toString(QStringLiteral("HH:mm:ss")) : QString()},
+        {QStringLiteral("{timezone}"), article.date.isValid() ? article.date.toString(QStringLiteral("t")) : QString()}
+    };
+    const QMap<QChar, QString> dateFormats{
+        {'d', "dd"}, {'m', "MM"}, {'y', "yy"}, {'Y', "yyyy"},
+        {'H', "HH"}, {'I', "hh"}, {'M', "mm"}, {'S', "ss"},
+        {'a', "ddd"}, {'A', "dddd"}, {'b', "MMM"}, {'B', "MMMM"}, {'p', "AP"}
+    };
+    // One pass: placeholders inside an author's name or subject remain literal.
+    QString output;
+    for (qsizetype i = 0; i < pattern.size(); ++i) {
+        if (pattern.at(i) == QLatin1Char('{')) {
+            const auto end = pattern.indexOf(QLatin1Char('}'), i + 1);
+            const auto token = end < 0 ? QString() : pattern.mid(i, end - i + 1);
+            if (values.contains(token)) { output += values.value(token); i = end; continue; }
+        }
+        if (pattern.at(i) == QLatin1Char('%') && i + 1 < pattern.size()) {
+            const auto code = pattern.at(i + 1);
+            if (code == QLatin1Char('%')) { output += code; ++i; continue; }
+            if (dateFormats.contains(code) || code == QLatin1Char('z')) {
+                if (article.date.isValid()) {
+                    if (code == QLatin1Char('z')) {
+                        const int offset = article.date.offsetFromUtc();
+                        output += QStringLiteral("%1%2%3").arg(offset < 0 ? '-' : '+')
+                            .arg(qAbs(offset) / 3600, 2, 10, QLatin1Char('0'))
+                            .arg(qAbs(offset) % 3600 / 60, 2, 10, QLatin1Char('0'));
+                    } else if (code == QLatin1Char('I')) {
+                        output += QStringLiteral("%1").arg((article.date.time().hour() + 11) % 12 + 1, 2, 10, QLatin1Char('0'));
+                    } else output += QLocale().toString(article.date, dateFormats.value(code));
+                }
+                ++i; continue;
+            }
+        }
+        output += pattern.at(i);
+    }
+    return output;
 }

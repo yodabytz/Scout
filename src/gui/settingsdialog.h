@@ -61,6 +61,7 @@ private:
     QLineEdit *m_realName;
     QLineEdit *m_organization;
     QPlainTextEdit *m_signature;
+    QPlainTextEdit *m_replyIntroduction;
     QLineEdit *m_xface;
     QCheckBox *m_connectOnStartup;
     QLineEdit *m_profileName;

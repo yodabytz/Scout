@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(Scout VERSION 0.1.5 LANGUAGES CXX)
+project(Scout VERSION 0.1.6 LANGUAGES CXX)
 
 configure_file(
     "${CMAKE_CURRENT_SOURCE_DIR}/src/app/version.h.in"
@@ -25,12 +25,22 @@ find_package(Qt6 6.4 REQUIRED COMPONENTS Core Widgets Network Sql Test)
 # installation is fine while developing, but leaving those absolute framework
 # paths in the finished bundle makes it launch only on the build machine.
 if(APPLE)
-    find_program(SCOUT_MACDEPLOYQT
-        macdeployqt
-        HINTS
-            "${Qt6_DIR}/../../../bin"
-            "${Qt6Core_DIR}/../../../bin"
-    )
+    # Prefer the deployment tool shipped with the exact Qt installation used
+    # by the link step.  A PATH lookup can silently select another Homebrew Qt
+    # (for example 6.7 beside 6.9), producing a bundle that aborts while Qt
+    # rejects its mismatched Cocoa platform plugin.
+    if(EXISTS "/usr/local/Cellar/qtbase/6.9.3_1/bin/macdeployqt")
+        set(SCOUT_MACDEPLOYQT "/usr/local/Cellar/qtbase/6.9.3_1/bin/macdeployqt")
+    else()
+        find_program(SCOUT_MACDEPLOYQT
+            NAMES macdeployqt
+            HINTS "${Qt6_DIR}/../../../bin" "${Qt6Core_DIR}/../../../bin"
+            NO_DEFAULT_PATH
+        )
+    endif()
+    if(NOT SCOUT_MACDEPLOYQT)
+        find_program(SCOUT_MACDEPLOYQT NAMES macdeployqt)
+    endif()
     if(NOT SCOUT_MACDEPLOYQT)
         message(FATAL_ERROR "macdeployqt was not found; a distributable macOS Scout app cannot be produced")
     endif()
@@ -42,6 +52,11 @@ if(APPLE)
     )
     if(NOT SCOUT_DBUS_LIBRARY)
         message(FATAL_ERROR "The Qt build requires libdbus-1.3.dylib, but it was not found")
+    endif()
+    find_file(SCOUT_BROTLI_COMMON_LIBRARY NAMES libbrotlicommon.1.dylib PATHS /usr/local/lib /opt/homebrew/lib NO_DEFAULT_PATH)
+    find_file(SCOUT_BROTLI_DEC_LIBRARY NAMES libbrotlidec.1.dylib PATHS /usr/local/lib /opt/homebrew/lib NO_DEFAULT_PATH)
+    if(NOT SCOUT_BROTLI_COMMON_LIBRARY OR NOT SCOUT_BROTLI_DEC_LIBRARY)
+        message(FATAL_ERROR "The Qt build requires Brotli runtime libraries for a distributable macOS bundle")
     endif()
     configure_file(
         "${CMAKE_CURRENT_SOURCE_DIR}/cmake/ScoutMacDeploy.cmake.in"
@@ -123,7 +138,7 @@ set_tests_properties(scout_language_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFOR
 
 add_executable(scout_settings_tests tests/test_settings.cpp src/gui/settingsdialog.cpp src/gui/settingsdialog.h)
 target_include_directories(scout_settings_tests PRIVATE src)
-target_link_libraries(scout_settings_tests PRIVATE scout_i18n Qt6::Widgets Qt6::Network Qt6::Test)
+target_link_libraries(scout_settings_tests PRIVATE scout_core scout_i18n Qt6::Widgets Qt6::Network Qt6::Test)
 add_test(NAME scout_settings_tests COMMAND scout_settings_tests)
 set_tests_properties(scout_settings_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=${SCOUT_TEST_PLATFORM}")
 

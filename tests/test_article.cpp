@@ -25,6 +25,24 @@ private slots:
         QCOMPARE(article.author, QString::fromUtf8("😀 Alice <emoji@example.net>"));
     }
 
+    void replyIntroductionTokens() {
+        ArticleHeader article;
+        article.author = QStringLiteral("\"Alex %Y\" <alex@example.org>");
+        article.subject = QStringLiteral("Literal {name}");
+        article.messageId = QStringLiteral("<id@example.org>");
+        article.date = QDateTime::fromString(QStringLiteral("2026-12-18T14:05:09-05:00"), Qt::ISODate);
+        QCOMPARE(formatReplyIntroduction("{name}|{email}|{subject}|{message-id}", article), QString("Alex %Y|alex@example.org|Literal {name}|<id@example.org>"));
+        QCOMPARE(formatReplyIntroduction("%d/%m/%y %Y %H:%M:%S %I %z %% %Q", article), QString("18/12/26 2026 14:05:09 02 -0500 % %Q"));
+        QCOMPARE(formatReplyIntroduction("{date}", article), QString("2026-12-18T14:05:09-05:00"));
+        QCOMPARE(formatReplyIntroduction("On {date} at {time} {timezone}, {author} wrote:", article), QString("On 2026-12-18T14:05:09-05:00 at 14:05:09 UTC-05:00, \"Alex %Y\" <alex@example.org> wrote:"));
+        QCOMPARE(formatReplyIntroduction("Hello\n{name} said:", article), QString("Hello\nAlex %Y said:"));
+        QVERIFY(formatReplyIntroduction("", article).isEmpty());
+        article.date = {};
+        QCOMPARE(formatReplyIntroduction("%Y{date}%z", article), QString());
+        article.author = "alone@example.org";
+        QCOMPARE(formatReplyIntroduction("{name}|{email}", article), QString("alone@example.org|alone@example.org"));
+    }
+
     void quotesText() { QCOMPARE(quoteText("one\ntwo"), QStringLiteral("> one\n> two")); }
 
     void wrapsAtWordBoundaries() {

@@ -19,6 +19,7 @@ public:
     bool saveHeaders(const QString &group, const QVector<ArticleHeader> &headers);
     bool markGroupRead(const QString &group);
     bool markArticleRead(const QString &group, qint64 number, bool read = true);
+    bool markMessageIdRead(const QString &messageId, bool read = true);
     bool saveBody(const QString &messageId, const QByteArray &body);
     bool saveDirectArticle(const QString &group, const Article &article);
     bool articleByMessageId(const QString &messageId, Article *article, QString *group = nullptr) const;

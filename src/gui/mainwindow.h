@@ -72,10 +72,15 @@ private slots:
     void handleConnected();
     void applyTheme(bool dark);
     void customizeTheme();
+    void chooseTheme();
     void configureScoring();
     void switchProfile(const QString &profile);
     void openLogFolder();
     void finishDirectArticle(const Article &article);
+    void nextUnreadArticle();
+    void ignoreSelectedSubthread();
+    void pageArticleDown();
+    void pageArticleUp();
 
 private:
     void createMenus();
@@ -87,8 +92,11 @@ private:
     void setStatus(const QString &message);
     void requestNextSubscribedHeader();
     void composePost(const QString &initialGroup, const QString &initialSubject, const QString &initialBody,
-                     const QString &replyToMessageId = {}, const QString &replyToReferences = {});
+                     const QString &replyToMessageId = {}, const QString &replyToReferences = {},
+                     bool restoreDraftDestination = true);
     QString groupLabel(const QString &group) const;
+    void prepareExplicitHeaderRetrieval(const QString &group);
+    QString replyIntroduction() const;
     QString profileSettingKey(const QString &key) const;
     QString serverSettingKey(const QString &key) const;
     QString serverScopeId() const;
@@ -154,6 +162,7 @@ private:
     QHash<QString, QAction *> m_themeIconActions;
     QString m_pendingMessageId;
     QString m_pendingDirectGroup;
+    QString m_pendingDraftPrefix;
     struct NavigationEntry { QString group; QString messageId; };
     QVector<NavigationEntry> m_backHistory;
     QVector<NavigationEntry> m_forwardHistory;

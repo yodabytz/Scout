@@ -1,4 +1,9 @@
 set(_scout_bundle "${CMAKE_INSTALL_PREFIX}/scout.app")
+# macdeployqt updates frameworks in place, but it can leave platform plugins
+# from an older Qt installation in an existing bundle.  That is fatal: Qt
+# refuses to load a Cocoa plugin whose Qt build version differs from QtGui.
+# Always let macdeployqt repopulate the plugin tree from the same Qt install.
+file(REMOVE_RECURSE "${_scout_bundle}/Contents/PlugIns")
 execute_process(
     COMMAND "@SCOUT_MACDEPLOYQT@" "${_scout_bundle}" -always-overwrite -no-strip
     RESULT_VARIABLE _scout_macdeploy_result
@@ -26,6 +31,22 @@ if(EXISTS "${_scout_qtdbus_source}/Versions/A/QtDBus" AND NOT EXISTS "${_scout_q
 endif()
 if(NOT EXISTS "${_scout_qtdbus_target}/Versions/A/QtDBus")
     message(FATAL_ERROR "The Scout bundle is missing QtDBus, required by its QtGui framework")
+endif()
+
+# Homebrew Qt may pull Brotli through text/image libraries. macdeployqt can
+# copy libbrotlidec without its companion common library, producing a bundle
+# that launches only on the build machine. Bundle both and make the decoder
+# resolve its companion beside itself.
+set(_scout_brotli_common_source "@SCOUT_BROTLI_COMMON_LIBRARY@")
+set(_scout_brotli_dec_source "@SCOUT_BROTLI_DEC_LIBRARY@")
+set(_scout_brotli_common_target "${_scout_bundle}/Contents/Frameworks/libbrotlicommon.1.dylib")
+set(_scout_brotli_dec_target "${_scout_bundle}/Contents/Frameworks/libbrotlidec.1.dylib")
+if(EXISTS "${_scout_brotli_common_source}" AND EXISTS "${_scout_brotli_dec_source}")
+    execute_process(COMMAND "@CMAKE_COMMAND@" -E copy_if_different "${_scout_brotli_common_source}" "${_scout_brotli_common_target}")
+    if(NOT EXISTS "${_scout_brotli_dec_target}")
+        execute_process(COMMAND "@CMAKE_COMMAND@" -E copy_if_different "${_scout_brotli_dec_source}" "${_scout_brotli_dec_target}")
+    endif()
+    execute_process(COMMAND install_name_tool -change "@rpath/libbrotlicommon.1.dylib" "@loader_path/libbrotlicommon.1.dylib" "${_scout_brotli_dec_target}")
 endif()
 
 # Homebrew's QtGui on macOS links QtDBus, and QtDBus in turn links dbus using

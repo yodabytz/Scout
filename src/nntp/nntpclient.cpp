@@ -111,6 +111,14 @@ void NntpClient::readyRead()
             if (m_authState == AuthState::WaitingForUser && line.startsWith("381")) {
                 m_socket.write("AUTHINFO PASS " + m_password.toUtf8() + "\r\n");
                 m_authState = AuthState::WaitingForPassword;
+            } else if (m_authState == AuthState::WaitingForPassword &&
+                       (line.startsWith("480") || line.startsWith("482"))) {
+                // A few NNTP servers/proxies emit an intermediate 480/482
+                // while processing AUTHINFO PASS and then deliver the final
+                // 281 response. Keep the parser in authentication state;
+                // otherwise the following 281 is incorrectly consumed as the
+                // response to GROUP, desynchronizing the entire NNTP session.
+                qCWarning(scoutNntpLog) << "Intermediate authentication response" << line.left(3);
             } else if (m_authState == AuthState::WaitingForPassword && line.startsWith("281")) {
                 m_authState = AuthState::None;
                 emit connected();
@@ -199,9 +207,21 @@ void NntpClient::readyRead()
             m_awaitingMultilineStatus = false;
             if (!line.startsWith("2")) {
                 m_responseLines.clear();
-                finishRequest();
-                emit errorOccurred(QString::fromUtf8(line));
-                startNextRequest();
+                // Some servers allow the greeting and GROUP command before
+                // requiring authentication for ARTICLE/XOVER. Reconnect so
+                // the normal greeting/authentication path can run, then retry
+                // the request. Never retry POST here: delivery could already
+                // have reached the server and must remain user-reconciled.
+                if ((line.startsWith("480") || line.startsWith("482")) &&
+                    m_activeRequest.operation != Operation::Post &&
+                    !m_user.isEmpty()) {
+                    qCWarning(scoutNntpLog) << "Server requested authentication; reconnecting and retrying request";
+                    recoverConnection(tr("NNTP server requested authentication"));
+                } else {
+                    finishRequest();
+                    emit errorOccurred(QString::fromUtf8(line));
+                    startNextRequest();
+                }
             } else if (m_operation == Operation::Post) {
                 finishRequest();
                 m_pendingPost.clear();

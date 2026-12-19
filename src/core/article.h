@@ -26,6 +26,10 @@ struct Article {
     QByteArray body;
 };
 
+QString defaultReplyIntroduction();
+QDateTime parseArticleDate(const QString &value);
+QString formatReplyIntroduction(const QString &pattern, const ArticleHeader &article);
+
 QString decodeHeaderValue(const QByteArray &value);
 ArticleHeader parseOverviewLine(const QByteArray &line);
 QString quoteText(const QString &text, const QString &prefix = "> ");
