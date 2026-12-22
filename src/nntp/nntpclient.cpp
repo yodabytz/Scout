@@ -14,10 +14,11 @@ NntpClient::NntpClient(QObject *parent) : QObject(parent)
     m_connectionTimer.setSingleShot(true);
     m_connectionTimer.setInterval(20000);
     connect(&m_connectionTimer, &QTimer::timeout, this, [this] {
-        if (m_socket.state() == QAbstractSocket::ConnectingState || m_socket.state() == QAbstractSocket::HostLookupState) {
-            qCCritical(scoutNntpLog) << "Connection timeout; proxy or server did not complete the NNTP connection";
+        if (!m_sessionReady) {
+            const auto reason = tr("Connection timed out while connecting or signing in.");
+            failQueuedPosts(reason);
             m_socket.abort();
-            emit errorOccurred(tr("Connection timed out. Check the NNTP server, Tor/SOCKS5 proxy, and port."));
+            emit errorOccurred(reason);
         }
     });
     m_requestTimer.setSingleShot(true);
@@ -25,18 +26,20 @@ NntpClient::NntpClient(QObject *parent) : QObject(parent)
     connect(&m_requestTimer, &QTimer::timeout, this, [this] {
         if (!m_requestActive) return;
         qCWarning(scoutNntpLog) << "NNTP request timed out; recovering connection";
-        if (m_activeRequest.operation == Operation::Post) {
-            finishRequest();
-            m_socket.abort();
-            emit errorOccurred(tr("NNTP timed out while posting; delivery is uncertain and Scout did not retry the post."));
-        } else {
-            recoverConnection(tr("NNTP request timed out; reconnecting"));
-        }
+        recoverConnection(tr("NNTP request timed out; reconnecting"));
     });
     connect(&m_socket, &QTcpSocket::readyRead, this, &NntpClient::readyRead);
     connect(&m_socket, &QTcpSocket::errorOccurred, this, &NntpClient::socketError);
     connect(&m_socket, &QAbstractSocket::disconnected, this, &NntpClient::socketDisconnected);
     connect(&m_socket, &QSslSocket::sslErrors, this, &NntpClient::sslErrors);
+}
+
+NntpClient::~NntpClient()
+{
+    // QSslSocket can emit disconnected during destruction. Its slots use
+    // request state and timers which would already have been destroyed.
+    disconnect(&m_socket, nullptr, this, nullptr);
+    m_socket.abort();
 }
 
 void NntpClient::connectToServer(const QString &host, quint16 port, const QString &user, const QString &password, bool tls,
@@ -52,7 +55,11 @@ void NntpClient::connectToServer(const QString &host, quint16 port, const QStrin
     m_host = host; m_port = port; m_proxyType = proxyType; m_proxyHost = proxyHost; m_proxyPort = proxyPort;
     m_hasConnectionConfig = true;
     m_authState = AuthState::None;
-    if (!m_recoveryInProgress) m_requests.clear();
+    if (!m_recoveryInProgress) {
+        failQueuedPosts(tr("Connection replaced. Your draft was kept."));
+        m_requests.clear();
+    }
+    m_sessionReady = false;
     m_requestActive = false;
     m_operation = Operation::None;
     m_awaitingGroupResponse = false;
@@ -64,6 +71,7 @@ void NntpClient::connectToServer(const QString &host, quint16 port, const QStrin
     if (m_socket.state() != QAbstractSocket::UnconnectedState) m_socket.abort();
     if (tls && !QSslSocket::supportsSsl()) {
         qCCritical(scoutNntpLog) << "TLS backend unavailable";
+        failQueuedPosts(tr("TLS is unavailable. Your draft was kept."));
         emit errorOccurred(tr("TLS is unavailable: Qt could not load an SSL backend."));
         return;
     }
@@ -72,6 +80,38 @@ void NntpClient::connectToServer(const QString &host, quint16 port, const QStrin
     else
         m_socket.connectToHost(host, port);
     m_connectionTimer.start();
+}
+
+std::function<void(NntpClient &)> NntpClient::connectionFactory() const
+{
+    if (!m_hasConnectionConfig) return {};
+    return [host = m_host, port = m_port, user = m_user, password = m_password, tls = m_tls,
+            proxy = m_proxyType, proxyHost = m_proxyHost, proxyPort = m_proxyPort](NntpClient &client) {
+        client.connectToServer(host, port, user, password, tls, proxy, proxyHost, proxyPort);
+    };
+}
+
+void NntpClient::disconnectFromServer()
+{
+    ++m_connectionGeneration;
+    failQueuedPosts(tr("Disconnected. Your draft was kept."));
+    m_sessionReady = false;
+    m_hasConnectionConfig = false;
+    m_requestActive = false;
+    m_recoveryInProgress = false;
+    m_finishingResponse = false;
+    m_operation = Operation::None;
+    m_authState = AuthState::None;
+    m_user.clear();
+    m_password.clear();
+    m_host.clear();
+    m_requests.clear();
+    m_activeRequest = {};
+    m_responseLines.clear();
+    m_buffer.clear();
+    m_connectionTimer.stop();
+    m_requestTimer.stop();
+    m_socket.abort();
 }
 
 void NntpClient::scheduleRead()
@@ -89,7 +129,6 @@ void NntpClient::readyRead()
     if (m_finishingResponse) return;
     const auto incoming = m_socket.bytesAvailable() > 0 ? m_socket.read(256 * 1024) : QByteArray{};
     if (!incoming.isEmpty()) {
-        m_connectionTimer.stop();
         if (m_requestActive) m_requestTimer.start();
         m_buffer += incoming;
     }
@@ -121,14 +160,21 @@ void NntpClient::readyRead()
                 qCWarning(scoutNntpLog) << "Intermediate authentication response" << line.left(3);
             } else if (m_authState == AuthState::WaitingForPassword && line.startsWith("281")) {
                 m_authState = AuthState::None;
+                m_sessionReady = true;
+                m_connectionTimer.stop();
                 emit connected();
                 startNextRequest();
             } else if (line.startsWith("2")) {
                 m_authState = AuthState::None;
+                m_sessionReady = true;
+                m_connectionTimer.stop();
                 emit connected();
                 startNextRequest();
             } else {
                 m_authState = AuthState::None;
+                m_connectionTimer.stop();
+                failQueuedPosts(tr("Authentication failed. Your draft was kept."));
+                m_socket.abort();
                 emit errorOccurred(tr("NNTP authentication failed: %1").arg(QString::fromUtf8(line)));
             }
             continue;
@@ -141,8 +187,11 @@ void NntpClient::readyRead()
                 if (!m_pendingPost.endsWith("\r\n")) m_socket.write("\r\n");
                 m_socket.write(".\r\n");
                 qCInfo(scoutNntpLog) << "POST body sent" << m_pendingPost.size() << "bytes";
+            } else if ((line.startsWith("400") || line.startsWith("480") || line.startsWith("482")) && !m_activeRequest.postRetried) {
+                recoverConnection(tr("Reconnecting before posting"));
             } else {
                 finishRequest();
+                emit postFailed(QString::fromUtf8(line));
                 m_pendingPost.clear();
                 emit errorOccurred(QString::fromUtf8(line));
                 startNextRequest();
@@ -180,6 +229,19 @@ void NntpClient::readyRead()
                         // server's current high-water mark.
                         qint64 last = m_requestedFirst > 0 && m_requestedLast > 0 ? qMin(high, m_requestedLast) : high;
                         first = qMax(first, low);
+                        if (m_activeRequest.from.isValid()) {
+                            m_pendingAfterGroup.clear();
+                            m_pendingOperation = Operation::None;
+                            m_dateMatches.clear();
+                            m_sampleEnd = high;
+                            if (high >= first && high > 0) requestDatePage(first);
+                            else {
+                                finishRequest();
+                                emit dateSampleReceived(m_group, {});
+                                startNextRequest();
+                            }
+                            continue;
+                        }
                         if (first > last || high < low) { m_pendingAfterGroup.clear(); m_pendingOperation = Operation::None; finishRequest(); emit headersReceived(m_group, {}); startNextRequest(); continue; }
                         command = "XOVER " + QByteArray::number(first) + "-" + QByteArray::number(last);
                     }
@@ -196,17 +258,32 @@ void NntpClient::readyRead()
                     m_socket.write("AUTHINFO USER " + m_user.toUtf8() + "\r\n");
                     m_authState = AuthState::WaitingForUser;
                 } else {
+                    m_sessionReady = true;
+                    m_connectionTimer.stop();
                     emit connected();
                     startNextRequest();
                 }
-            } else emit errorOccurred(QString::fromUtf8(line));
+            } else {
+                if (!m_sessionReady) {
+                    m_connectionTimer.stop();
+                    failQueuedPosts(QString::fromUtf8(line));
+                    m_socket.abort();
+                }
+                emit errorOccurred(QString::fromUtf8(line));
+            }
             continue;
         }
         if (m_awaitingMultilineStatus) {
             qCInfo(scoutNntpLog) << "Multiline response status" << line;
             m_awaitingMultilineStatus = false;
-            if (!line.startsWith("2")) {
+            if (!line.startsWith("2") || (m_operation == Operation::Post && !line.startsWith("240"))) {
                 m_responseLines.clear();
+                if (line.startsWith("423") && m_operation == Operation::Headers && m_activeRequest.from.isValid()) {
+                    m_finishingResponse = true;
+                    m_requestTimer.stop();
+                    finishResponse({});
+                    return;
+                }
                 // Some servers allow the greeting and GROUP command before
                 // requiring authentication for ARTICLE/XOVER. Reconnect so
                 // the normal greeting/authentication path can run, then retry
@@ -218,7 +295,9 @@ void NntpClient::readyRead()
                     qCWarning(scoutNntpLog) << "Server requested authentication; reconnecting and retrying request";
                     recoverConnection(tr("NNTP server requested authentication"));
                 } else {
+                    const bool posting = m_operation == Operation::Post;
                     finishRequest();
+                    if (posting) emit postFailed(QString::fromUtf8(line));
                     emit errorOccurred(QString::fromUtf8(line));
                     startNextRequest();
                 }
@@ -253,12 +332,18 @@ void NntpClient::socketError(QAbstractSocket::SocketError error)
     if (m_finishingResponse) return; // A complete response is already buffered.
     if (error == QAbstractSocket::RemoteHostClosedError && (m_socket.bytesAvailable() > 0 || m_buffer.contains("\r\n"))) { scheduleRead(); return; }
     if (m_requestActive) recoverConnection(m_socket.errorString());
-    else emit errorOccurred(m_socket.errorString());
+    else {
+        if (!m_sessionReady) failQueuedPosts(m_socket.errorString());
+        emit errorOccurred(m_socket.errorString());
+    }
 }
 
 void NntpClient::socketDisconnected()
 {
+    if (!m_sessionReady && !m_requestActive && m_connectionTimer.isActive())
+        failQueuedPosts(tr("Disconnected before posting. Your draft was kept."));
     m_connectionTimer.stop();
+    m_sessionReady = false;
     qCWarning(scoutNntpLog) << "NNTP socket disconnected";
     if (!m_finishingResponse && (m_socket.bytesAvailable() > 0 || m_buffer.contains("\r\n"))) { scheduleRead(); return; }
     if (m_requestActive && !m_finishingResponse) recoverConnection(tr("NNTP connection closed while retrieving data"));
@@ -293,6 +378,7 @@ void NntpClient::startNextRequest()
         }
         return;
     }
+    if (!m_sessionReady) return;
     m_recoveryInProgress = false;
     const Request request = m_requests.dequeue();
     m_activeRequest = request;
@@ -341,11 +427,14 @@ void NntpClient::recoverConnection(const QString &reason)
     if (m_recoveryInProgress) return;
     m_recoveryInProgress = true;
     qCWarning(scoutNntpLog) << reason;
+    QString postFailure;
     if (m_requestActive) {
-        if (m_activeRequest.operation == Operation::Post) {
+        if (m_activeRequest.operation == Operation::Post && (!m_postAwaitingReady || m_activeRequest.postRetried)) {
+            postFailure = m_postAwaitingReady ? tr("Could not reconnect to post. Your draft was kept.")
+                : tr("Connection lost after sending the article. Delivery is uncertain. Your draft was kept.");
             finishRequest();
-            emit errorOccurred(tr("The NNTP connection failed while posting. Delivery is uncertain; Scout did not retry the post."));
         } else {
+            if (m_activeRequest.operation == Operation::Post) m_activeRequest.postRetried = true;
             m_requests.prepend(m_activeRequest);
             finishRequest();
         }
@@ -353,11 +442,14 @@ void NntpClient::recoverConnection(const QString &reason)
     m_socket.abort();
     if (!m_hasConnectionConfig || m_requests.isEmpty()) {
         m_recoveryInProgress = false;
-        emit errorOccurred(reason);
+        emit errorOccurred(postFailure.isEmpty() ? reason : postFailure);
+        if (!postFailure.isEmpty()) emit postFailed(postFailure);
         return;
     }
+    if (!postFailure.isEmpty()) emit postFailed(postFailure);
     emit statusMessage(tr("NNTP connection lost; reconnecting…"));
-    QTimer::singleShot(150, this, [this] {
+    QTimer::singleShot(150, this, [this, generation = m_connectionGeneration] {
+        if (generation != m_connectionGeneration) return;
         if (!m_requests.isEmpty()) {
             connectToServer(m_host, m_port, m_user, m_password, m_tls, m_proxyType, m_proxyHost, m_proxyPort);
         } else {
@@ -384,6 +476,22 @@ void NntpClient::getHeaders(const QString &group, qint64 first, qint64 last)
     startNextRequest();
 }
 
+void NntpClient::sampleHeadersByDate(const QString &group, QDate from, QDate through)
+{
+    if (!from.isValid() || !through.isValid() || through < from) return;
+    Request request{Operation::Headers, group, 1};
+    request.from = from;
+    request.through = through;
+    m_requests.enqueue(request);
+    startNextRequest();
+}
+
+void NntpClient::requestDatePage(qint64 first)
+{
+    m_pageEnd = first + qMin<qint64>(4095, m_sampleEnd - first);
+    sendCommand("XOVER " + QByteArray::number(first) + "-" + QByteArray::number(m_pageEnd), Operation::Headers);
+}
+
 void NntpClient::getArticle(const QString &group, qint64 number)
 {
     m_requests.enqueue(Request{Operation::Article, group, 0, 0, number});
@@ -401,10 +509,16 @@ void NntpClient::getArticleByMessageId(const QString &group, const QString &mess
     startNextRequest();
 }
 
+void NntpClient::failQueuedPosts(const QString &reason)
+{
+    const auto removed = m_requests.removeIf([](const Request &r) { return r.operation == Operation::Post; });
+    if (removed || (m_requestActive && m_activeRequest.operation == Operation::Post)) emit postFailed(reason);
+}
+
 void NntpClient::post(const QByteArray &article)
 {
-    if (m_socket.state() != QAbstractSocket::ConnectedState) { emit errorOccurred(tr("Not connected")); return; }
-    m_requests.enqueue(Request{Operation::Post, {}, 0, 0, 0, {}, article});
+    if (!m_hasConnectionConfig) { emit postFailed(tr("Configure a server before posting.")); return; }
+    m_requests.prepend(Request{Operation::Post, {}, 0, 0, 0, {}, article});
     startNextRequest();
 }
 
@@ -438,7 +552,11 @@ void NntpClient::finishResponse(QList<QByteArray> lines)
                 response->groups << QString::fromUtf8(line).section(' ', 0, 0);
             } else if (operation == Operation::Headers) {
                 const auto header = parseOverviewLine(line);
-                if (header.number == 0) ++response->invalid; else response->headers.append(header);
+                if (header.number == 0) ++response->invalid;
+                else if (m_activeRequest.from.isValid()) {
+                    const QDate day = header.date.toLocalTime().date();
+                    if (day >= m_activeRequest.from && day <= m_activeRequest.through) m_dateMatches.append(header);
+                } else response->headers.append(header);
             } else if (operation == Operation::Article || operation == Operation::ArticleByMessageId) {
                 if (!response->inBody && line.isEmpty()) response->inBody = true;
                 else if (response->inBody) { response->article.body += line; response->article.body += "\r\n"; }
@@ -460,9 +578,16 @@ void NntpClient::finishResponse(QList<QByteArray> lines)
                 else if (name == "references") response->article.header.references = value;
             }
         }
+        const bool dateSample = operation == Operation::Headers && m_activeRequest.from.isValid();
+        if (dateSample && m_pageEnd < m_sampleEnd) {
+            m_finishingResponse = false;
+            requestDatePage(m_pageEnd + 1);
+            return;
+        }
         finishRequest();
         // Keep subsequent requests paused while the receiver handles this one.
         if (operation == Operation::List) emit groupsReceived(response->groups);
+        else if (dateSample) { emit dateSampleReceived(group, m_dateMatches); m_dateMatches.clear(); }
         else if (operation == Operation::Headers) emit headersReceived(group, response->headers);
         else if (operation == Operation::Article || operation == Operation::ArticleByMessageId) emit articleReceived(response->article);
         else if (operation == Operation::Post) { m_pendingPost.clear(); emit postSucceeded(); }

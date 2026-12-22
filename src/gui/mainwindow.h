@@ -6,7 +6,15 @@
 
 #include <QMainWindow>
 #include <QHash>
+#include <QFile>
+#include <QBrush>
+#include <QSettings>
+#include <QThreadPool>
+#include <QSet>
+#include <QVariantMap>
+#include <functional>
 
+class QTabBar;
 class QTreeWidget;
 class QTreeWidgetItem;
 class QTableWidget;
@@ -21,6 +29,7 @@ class QToolButton;
 class QLabel;
 class Database;
 class NntpClient;
+class SubscriptionWorker;
 class SettingsDialog;
 class QTimer;
 class QAction;
@@ -30,6 +39,7 @@ class MainWindow final : public QMainWindow {
     friend class RefreshTest;
 public:
     explicit MainWindow(QWidget *parent = nullptr);
+    ~MainWindow() override;
 
 protected:
     void closeEvent(QCloseEvent *event) override;
@@ -61,12 +71,13 @@ private slots:
     void retrieveAllGroupHeaders();
     void loadOlderArticles();
     void sampleRecentHeaders();
+    void editDateFilter();
     void jumpToMessageId();
     void openMessageId(const QString &messageId, bool forceRefresh = false);
     void navigateBack();
     void navigateForward();
     void getNewSelectedGroupHeaders();
-    void showHelpCenter();
+    void showHelpCenter(bool openKeyboardReference = false);
     void connectOnStartup();
     void refreshSubscribedHeaders();
     void handleConnected();
@@ -74,6 +85,7 @@ private slots:
     void customizeTheme();
     void chooseTheme();
     void configureScoring();
+    void activateServerWorkspace();
     void switchProfile(const QString &profile);
     void openLogFolder();
     void finishDirectArticle(const Article &article);
@@ -84,13 +96,53 @@ private slots:
 
 private:
     void createMenus();
+    void saveWindowPreferences();
+    void transferWorkspace(bool restoring);
+    void addReaderTab();
+    void closeReaderTab(int index);
+    void captureReaderTab();
+    void activateReaderTab(int index);
+    void renderCachedTabList(const QVariantMap &tab);
+    void saveReaderSession();
+    void loadReaderSession();
+    void updateReaderTabTitle();
+    QTabBar *m_readerTabs = nullptr;
+    int m_activeReaderTab = -1;
+    QString m_readerScope;
+    bool m_restoringListPosition = false;
+    quint64 m_tabVisit = 0;
     void startConnection(const SettingsDialog &dialog);
     void renderArticle();
+    void renderArticleInto(const Article &article, QLabel *heading, QTextBrowser *reader);
+    void refreshSavedFolders();
+    QString chooseSaveFolder(const QString &scope);
+    void saveOpenedArticle();
+    QAction *m_saveOpenedAction = nullptr;
+    QString m_openedSourceGroup;
+    void editFolderRouting(const QString &folder);
+    void openSavedFolder(const QString &folder);
+    QTreeWidget *m_savedFolders = nullptr;
     void updateThreadMarker(QTreeWidgetItem *item);
     void expandThreadFully(QTreeWidgetItem *item);
     void markArticleRead(int row);
     void setStatus(const QString &message);
     void requestNextSubscribedHeader();
+    void cancelSubscriptionWorkers();
+    QStringList subscribedGroups() const;
+    QList<SubscriptionWorker *> m_subscriptionWorkers;
+    quint64 m_subscriptionGeneration = 0;
+    int m_pendingLanes = 0, m_cachedGroups = 0;
+    QStringList m_retryGroups;
+    QStringList m_groupSource;
+    QSet<QString> m_subscribedRows, m_newRows;
+    QBrush m_groupTextBrush, m_groupCountBrush;
+    QHash<QString, QTreeWidgetItem *> m_groupRows;
+    QSettings m_settings;
+    QStringList directoryCache(const QString &key) const;
+    void migrateDirectoryCaches();
+    QThreadPool m_countPool;
+    quint64 m_countSerial = 0;
+    QHash<QString, quint64> m_countRequests;
     void composePost(const QString &initialGroup, const QString &initialSubject, const QString &initialBody,
                      const QString &replyToMessageId = {}, const QString &replyToReferences = {},
                      bool restoreDraftDestination = true);
@@ -102,9 +154,11 @@ private:
     QString serverScopeId() const;
     QString databaseGroup(const QString &group) const;
     bool isSubscribed(const QString &group) const;
+    void setGroupSubscribed(QTreeWidgetItem *item, bool subscribed);
     void updateGroupSubscriptionUi(QTreeWidgetItem *item);
     void refreshGroupRow(const QString &group);
-    void applyHeaders(const QString &group, const QVector<ArticleHeader> &headers, bool alreadyCached, bool cacheOnly = false);
+    void receiveHeaders(const QString &group, const QVector<ArticleHeader> &headers, bool dateSample);
+    void applyHeaders(const QString &group, const QVector<ArticleHeader> &headers, bool alreadyCached, bool cacheOnly = false, bool dateSample = false);
     void pruneSubscriptionsToDirectory();
     void loadScoreRules();
     void persistScoreRules();
@@ -115,12 +169,16 @@ private:
     QTreeWidget *m_articles;
     QTextBrowser *m_reader;
     QLabel *m_status;
+    QLabel *m_articleCounts;
     QLineEdit *m_filter;
+    QDate m_filterFrom, m_filterThrough;
+    QAction *m_dateFilterAction = nullptr;
     QComboBox *m_viewFilter;
     QTableWidget *m_tasks;
     QLineEdit *m_groupSearch;
     QTimer *m_groupSearchTimer;
     QComboBox *m_groupView;
+    void refreshServerSwitcher();
     QComboBox *m_profileSwitcher;
     QProgressBar *m_activity;
     QToolButton *m_headerToggle;
@@ -135,6 +193,18 @@ private:
     NntpClient *m_client;
     QString m_currentGroup;
     QString m_displayedGroup;
+    QVector<ArticleHeader> eligibleHeaders(const QString &group, const QVector<ArticleHeader> &headers) const;
+    QString m_beforeDateGroup;
+    int m_beforeDateMode = 0;
+    bool m_restoreDateSnapshot = false;
+    QVector<ArticleHeader> m_beforeDateHeaders;
+    struct HiddenCounts { qsizetype killfile; qsizetype filters; };
+    HiddenCounts m_beforeDateHidden{};
+    HiddenCounts m_listHidden{};
+    void renderHeaderList(const QString &group, const QVector<ArticleHeader> &candidates,
+                          std::function<void(bool)> onFinished = {}, HiddenCounts hidden = {0, 0});
+    quint64 m_filterRenderGeneration = 0;
+    QVector<ArticleHeader> m_unfilteredHeaders;
     QVector<ArticleHeader> m_currentHeaders;
     Article m_currentArticle;
     bool m_showAllHeaders = false;
@@ -142,7 +212,6 @@ private:
     QStringList m_headerRefreshQueue;
     int m_headerRefreshIndex = 0;
     bool m_refreshingSubscriptions = false;
-    bool m_directoryRefreshOnConnect = false;
     bool m_subscriptionClickInProgress = false;
     bool m_expandingThread = false;
     bool m_userSelectedGroup = false;
@@ -154,7 +223,7 @@ private:
     Qt::SortOrder m_articleSortOrder = Qt::DescendingOrder;
     QVector<ScoreRule> m_scoreRules;
     bool m_binaryQueueActive = false;
-    QVector<qint64> m_binaryArticleNumbers;
+    QVector<ArticleHeader> m_binaryHeaders;
     QVector<BinaryPart> m_binaryParts;
     int m_binaryQueueIndex = 0;
     int m_binaryRetryCount = 0;
@@ -163,6 +232,14 @@ private:
     QString m_pendingMessageId;
     QString m_pendingDirectGroup;
     QString m_pendingDraftPrefix;
+    QFile m_uploadFile;
+    QByteArray m_uploadArticle;
+    QString m_uploadId;
+    qint64 m_uploadSize = 0;
+    QDateTime m_uploadModified;
+    int m_uploadPart = 0;
+    int m_uploadTotal = 0;
+    void postNextFilePart();
     struct NavigationEntry { QString group; QString messageId; };
     QVector<NavigationEntry> m_backHistory;
     QVector<NavigationEntry> m_forwardHistory;

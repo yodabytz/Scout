@@ -1,0 +1,25 @@
+<RCC>
+    <qresource prefix="/emoji">
+        <file>LICENSE-GRAPHICS.txt</file>
+        <file>LICENSE.txt</file>
+        <file>NOTICE.txt</file>
+        <file>grinning.png</file>
+        <file>catalog.tsv</file>
+        <file>page-0.png</file>
+        <file>page-1.png</file>
+        <file>page-10.png</file>
+        <file>page-11.png</file>
+        <file>page-12.png</file>
+        <file>page-13.png</file>
+        <file>page-14.png</file>
+        <file>page-15.png</file>
+        <file>page-2.png</file>
+        <file>page-3.png</file>
+        <file>page-4.png</file>
+        <file>page-5.png</file>
+        <file>page-6.png</file>
+        <file>page-7.png</file>
+        <file>page-8.png</file>
+        <file>page-9.png</file>
+    </qresource>
+</RCC>

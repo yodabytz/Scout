@@ -26,6 +26,7 @@ class LanguageTest : public QObject {
 private slots:
     void initTestCase() {
         Q_INIT_RESOURCE(scout);
+        QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
         QStandardPaths::setTestModeEnabled(true);
         QCoreApplication::setOrganizationName("ScoutLanguageTests");
         QCoreApplication::setApplicationName("ScoutLanguageTests");
@@ -118,10 +119,18 @@ private slots:
             SettingsDialog dialog;
             auto *selector = dialog.findChild<QComboBox *>("interfaceLanguage");
             selector->setCurrentIndex(selector->findData(locale));
-            QTimer::singleShot(0, [] {
-                if (auto *notice = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) notice->accept();
-            });
+            class CloseRestartNotice final : public QObject {
+                bool eventFilter(QObject *object, QEvent *event) override {
+                    if (event->type() == QEvent::Show) {
+                        if (auto *notice = qobject_cast<QMessageBox *>(object))
+                            QTimer::singleShot(0, notice, &QDialog::accept);
+                    }
+                    return false;
+                }
+            } closeNotice;
+            qApp->installEventFilter(&closeNotice);
             QVERIFY(QMetaObject::invokeMethod(&dialog, "accept", Qt::DirectConnection));
+            QTRY_COMPARE(dialog.result(), int(QDialog::Accepted));
             QCOMPARE(ScoutLanguage::preference(), locale);
         }
         SettingsDialog reopened;

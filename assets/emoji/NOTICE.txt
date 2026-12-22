@@ -1,0 +1,11 @@
+Emoji names, sequences and order derive from Unicode Emoji 18.0 emoji-test.txt.
+Search keywords derive from the English Unicode CLDR annotations.
+Copyright © Unicode, Inc. See LICENSE.txt.
+https://www.unicode.org/Public/emoji/latest/emoji-test.txt
+https://github.com/unicode-org/cldr-json
+
+Twemoji graphics © Twitter, Inc. and other contributors, licensed under CC BY 4.0.
+Twemoji v17.0.3 PNGs were resized and arranged into image sheets for Scout.
+The sideways thumbs and cracking face adapt Twemoji artwork. The monarch butterfly, pickle, lighthouse, meteor, eraser and net with handle use original Scout picker illustrations.
+https://github.com/jdecked/twemoji/tree/v17.0.3
+https://creativecommons.org/licenses/by/4.0/

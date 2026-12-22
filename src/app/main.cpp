@@ -1,5 +1,8 @@
 #include "gui/mainwindow.h"
 #include "scout_version.h"
+#include "storage/transfer.h"
+#include <QMessageBox>
+#include <QSettings>
 #include "i18n/language.h"
 
 #include <QApplication>
@@ -40,6 +43,12 @@ int main(int argc, char **argv)
     QCoreApplication::setOrganizationName(QStringLiteral("Scout"));
     QCoreApplication::setApplicationName(QStringLiteral("Scout"));
     QCoreApplication::setApplicationVersion(QStringLiteral(SCOUT_VERSION_STRING));
+    QSettings settings;
+    QString restoreError;
+    if (!ScoutTransfer::activatePending(settings, QStandardPaths::writableLocation(QStandardPaths::AppDataLocation), &restoreError)) {
+        QMessageBox::critical(nullptr, QObject::tr("Restore Settings and Library"), restoreError);
+        return 1;
+    }
     ScoutLanguage language;
     language.install(ScoutLanguage::preference());
     const auto logDir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);

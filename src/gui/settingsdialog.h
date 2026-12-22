@@ -1,6 +1,9 @@
 #pragma once
 
 #include <QDialog>
+#include <QMap>
+#include <QVariantMap>
+#include <QSet>
 #include <QNetworkProxy>
 
 class QLineEdit;
@@ -32,15 +35,29 @@ public:
     QString xface() const;
     bool connectOnStartup() const;
     QString profileName() const;
+    static QString serverDisplayName(const QString &server);
+    static QString postingProfileForServer(const QString &server);
+
+    void reject() override;
 
 protected:
     void accept() override;
 
 private:
-    void loadProfile(const QString &name);
-    void saveProfile(const QString &name);
-    QString activeProfileName() const;
-    void refreshProfileList();
+    void selectServer(const QString &name);
+    void selectIdentity(const QString &name);
+    void captureServer();
+    void captureIdentity();
+    void refreshSelectors();
+    void newEntry(bool server);
+    void deleteIdentity();
+    QStringList m_servers, m_identities;
+    QString m_server, m_identity, m_activeServer;
+    QMap<QString, QString> m_assignments, m_serverLabels;
+    QMap<QString, QVariantMap> m_serverEdits, m_identityEdits;
+    QSet<QString> m_deletedServers, m_deletedIdentities;
+    QComboBox *m_assignedProfile;
+    QPushButton *m_deleteIdentity;
 
     QListWidget *m_sections;
     QStackedWidget *m_pages;
@@ -64,8 +81,9 @@ private:
     QPlainTextEdit *m_replyIntroduction;
     QLineEdit *m_xface;
     QCheckBox *m_connectOnStartup;
-    QLineEdit *m_profileName;
     QTableWidget *m_customHeaders;
+    bool m_saving = false;
+    QCheckBox *m_syncCrossposts;
     QCheckBox *m_spellCheckEnabled;
     QLineEdit *m_dictionaryPath;
 };

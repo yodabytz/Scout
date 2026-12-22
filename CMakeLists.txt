@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(Scout VERSION 0.1.6 LANGUAGES CXX)
+project(Scout VERSION 0.1.7 LANGUAGES CXX)
 
 configure_file(
     "${CMAKE_CURRENT_SOURCE_DIR}/src/app/version.h.in"
@@ -20,6 +20,7 @@ if(APPLE AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
 endif()
 
 find_package(Qt6 6.4 REQUIRED COMPONENTS Core Widgets Network Sql Test)
+find_package(LibArchive 3.3 REQUIRED)
 
 # A macOS .app must carry its Qt frameworks.  Linking against the Homebrew Qt
 # installation is fine while developing, but leaving those absolute framework
@@ -76,8 +77,12 @@ add_library(scout_core
     src/core/threading.cpp
     src/core/scoring.h
     src/core/scoring.cpp
+    src/storage/transfer.h
+    src/storage/transfer.cpp
     src/storage/database.h
     src/storage/database.cpp
+    src/nntp/subscriptionworker.cpp
+    src/nntp/subscriptionworker.h
     src/nntp/nntpclient.h
     src/nntp/nntpclient.cpp
     src/tasks/taskmanager.h
@@ -87,6 +92,16 @@ add_library(scout_core
 )
 target_include_directories(scout_core PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_link_libraries(scout_core PUBLIC Qt6::Core Qt6::Network Qt6::Sql)
+target_include_directories(scout_core PRIVATE ${LibArchive_INCLUDE_DIRS})
+if(APPLE)
+    # macOS supplies the runtime library. Use the development package for its headers.
+    target_link_libraries(scout_core PRIVATE "-larchive")
+else()
+    target_link_libraries(scout_core PRIVATE LibArchive::LibArchive)
+endif()
+
+add_library(scout_emoji OBJECT src/gui/emojipicker.cpp assets/emoji/emoji.qrc)
+target_link_libraries(scout_emoji PRIVATE Qt6::Widgets)
 
 add_executable(scout WIN32 MACOSX_BUNDLE
     src/app/main.cpp
@@ -101,7 +116,7 @@ if(WIN32)
     configure_file(src/app/version.rc.in "${CMAKE_CURRENT_BINARY_DIR}/generated/scout_version.rc" @ONLY)
     target_sources(scout PRIVATE scout.rc scout.ico "${CMAKE_CURRENT_BINARY_DIR}/generated/scout_version.rc")
 endif()
-target_link_libraries(scout PRIVATE scout_core scout_i18n Qt6::Widgets)
+target_link_libraries(scout PRIVATE scout_emoji scout_core scout_i18n Qt6::Widgets)
 target_include_directories(scout PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 set_target_properties(scout PROPERTIES
     MACOSX_BUNDLE_GUI_IDENTIFIER "com.scout.newsreader"
@@ -126,12 +141,12 @@ elseif(APPLE)
     set(SCOUT_TEST_PLATFORM cocoa)
 endif()
 add_executable(scout_refresh_tests tests/test_refresh.cpp src/gui/settingsdialog.cpp src/gui/settingsdialog.h src/gui/mainwindow.cpp src/gui/mainwindow.h scout.qrc)
-target_link_libraries(scout_refresh_tests PRIVATE scout_core scout_i18n Qt6::Widgets Qt6::Test)
+target_link_libraries(scout_refresh_tests PRIVATE scout_emoji scout_core scout_i18n Qt6::Widgets Qt6::Test)
 add_test(NAME scout_refresh_tests COMMAND scout_refresh_tests)
 set_tests_properties(scout_refresh_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=${SCOUT_TEST_PLATFORM}" TIMEOUT 90)
 
 add_executable(scout_language_tests tests/test_language.cpp src/gui/settingsdialog.cpp src/gui/settingsdialog.h src/gui/mainwindow.cpp src/gui/mainwindow.h scout.qrc)
-target_link_libraries(scout_language_tests PRIVATE scout_core scout_i18n Qt6::Widgets Qt6::Test)
+target_link_libraries(scout_language_tests PRIVATE scout_emoji scout_core scout_i18n Qt6::Widgets Qt6::Test)
 target_compile_definitions(scout_language_tests PRIVATE SCOUT_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 add_test(NAME scout_language_tests COMMAND scout_language_tests)
 set_tests_properties(scout_language_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=${SCOUT_TEST_PLATFORM}" TIMEOUT 90)
@@ -141,6 +156,11 @@ target_include_directories(scout_settings_tests PRIVATE src)
 target_link_libraries(scout_settings_tests PRIVATE scout_core scout_i18n Qt6::Widgets Qt6::Network Qt6::Test)
 add_test(NAME scout_settings_tests COMMAND scout_settings_tests)
 set_tests_properties(scout_settings_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=${SCOUT_TEST_PLATFORM}")
+
+add_executable(scout_transfer_tests tests/test_transfer.cpp)
+target_link_libraries(scout_transfer_tests PRIVATE scout_core Qt6::Gui Qt6::Test)
+add_test(NAME scout_transfer_tests COMMAND scout_transfer_tests)
+set_tests_properties(scout_transfer_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=${SCOUT_TEST_PLATFORM}")
 
 add_executable(scout_article_tests tests/test_article.cpp)
 target_link_libraries(scout_article_tests PRIVATE scout_core Qt6::Test)
@@ -165,7 +185,7 @@ add_test(NAME scout_binary_tests COMMAND scout_binary_tests)
 install(TARGETS scout RUNTIME DESTINATION bin BUNDLE DESTINATION .)
 install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/packaging/scout.desktop"
     DESTINATION share/applications)
-install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/scout-icon.png"
+install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/assets/scout-256.png"
     DESTINATION share/icons/hicolor/256x256/apps
     RENAME scout.png)
 
@@ -193,5 +213,5 @@ set(CPACK_DEBIAN_PACKAGE_ARCHITECTURE "amd64")
 # keeping the Qt shared-library ABI; a package built on a t64 host must also
 # install on a compatible pre-t64 Ubuntu flavor.
 set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS OFF)
-set(CPACK_DEBIAN_PACKAGE_DEPENDS "libc6 (>= 2.34), libgcc-s1 (>= 3.0), libstdc++6 (>= 5), libqt6core6t64 (>= 6.4.0) | libqt6core6 (>= 6.4.0), libqt6gui6t64 (>= 6.4.0) | libqt6gui6 (>= 6.4.0), libqt6widgets6t64 (>= 6.4.0) | libqt6widgets6 (>= 6.4.0), libqt6network6t64 (>= 6.4.0) | libqt6network6 (>= 6.4.0), libqt6sql6t64 (>= 6.1.2) | libqt6sql6 (>= 6.1.2), libqt6sql6-sqlite (>= 6.4.0)")
+set(CPACK_DEBIAN_PACKAGE_DEPENDS "fonts-noto-color-emoji, libarchive13t64 | libarchive13, libc6 (>= 2.34), libgcc-s1 (>= 3.0), libstdc++6 (>= 5), libqt6core6t64 (>= 6.4.0) | libqt6core6 (>= 6.4.0), libqt6gui6t64 (>= 6.4.0) | libqt6gui6 (>= 6.4.0), libqt6widgets6t64 (>= 6.4.0) | libqt6widgets6 (>= 6.4.0), libqt6network6t64 (>= 6.4.0) | libqt6network6 (>= 6.4.0), libqt6sql6t64 (>= 6.1.2) | libqt6sql6 (>= 6.1.2), libqt6sql6-sqlite (>= 6.4.0)")
 include(CPack)

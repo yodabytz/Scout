@@ -63,6 +63,7 @@ RuleResult evaluateArticleRules(const ArticleHeader &article, const QString &gro
                                 const QByteArray &body, const QVector<ScoreRule> &rules)
 {
     RuleResult result;
+    if (rules.isEmpty()) return result;
     const auto values = valuesFor(article, group, headers, body);
     const auto allHeaderValues = [&] {
         QStringList result;
