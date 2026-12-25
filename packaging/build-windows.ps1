@@ -15,7 +15,9 @@ function Invoke-Checked([string]$Program, [string[]]$Arguments) {
     & $Program @Arguments
     if ($LASTEXITCODE -ne 0) { throw "$Program failed with exit code $LASTEXITCODE" }
 }
-Invoke-Checked 'cmake' @('-S', $source, '-B', $build, '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release', "-DCMAKE_PREFIX_PATH=$QtRoot;$ArchiveRoot")
+$runnerOption = @()
+if ($env:SCOUT_PREBUILT_RUNNER_DIR) { $runnerOption = @("-DSCOUT_PREBUILT_RUNNER_DIR=$env:SCOUT_PREBUILT_RUNNER_DIR") }
+Invoke-Checked 'cmake' (@('-S', $source, '-B', $build, '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release', "-DCMAKE_PREFIX_PATH=$QtRoot;$ArchiveRoot") + $runnerOption)
 Invoke-Checked 'cmake' @('--build', $build, '--parallel', '2')
 Invoke-Checked 'ctest' @('--test-dir', $build, '--output-on-failure')
 $header = Get-Content (Join-Path $build 'generated\scout_version.h') -Raw
@@ -24,8 +26,14 @@ $version = $Matches[1]
 # Only clear the generated package folder inside this build, never an installed app.
 if (Test-Path $package) { Remove-Item -Recurse -Force $package }
 New-Item -ItemType Directory -Force -Path $package,$output | Out-Null
-Copy-Item (Join-Path $build 'scout.exe') $package
+foreach ($file in 'scout.exe','scout-plugin-runner.exe','scout-plugin-engine.wasm') { Copy-Item (Join-Path $build $file) $package }
+Copy-Item (Join-Path $build 'dictionaries') $package -Recurse
+Copy-Item (Join-Path $source 'assets\licenses') $package -Recurse
 Invoke-Checked "$QtRoot\bin\windeployqt.exe" @('--release','--compiler-runtime','--no-translations', (Join-Path $package 'scout.exe'))
+# Scout stores its library with SQLite. Deploy only its Qt SQL driver.
+Get-ChildItem (Join-Path $package 'sqldrivers') -Filter '*.dll' |
+    Where-Object { $_.Name -ne 'qsqlite.dll' } |
+    Remove-Item
 # Include libarchive and its non-system dependencies from the matching MinGW kit.
 $objdump = Join-Path $CompilerRoot 'bin\objdump.exe'
 $pending = [System.Collections.Generic.Queue[string]]::new()

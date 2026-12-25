@@ -38,6 +38,8 @@ bool Database::open(const QString &path, QString *error)
     if (!connectFile(path, false, error)) return false;
     QSqlQuery query(m_db);
     const QStringList schema = {
+        QStringLiteral("CREATE TABLE IF NOT EXISTS posting_history (id INTEGER PRIMARY KEY,scope TEXT NOT NULL,server TEXT NOT NULL,"
+                       "identity TEXT,groups_text TEXT,subject TEXT,message_id TEXT,state TEXT NOT NULL,detail TEXT,created TEXT NOT NULL,source BLOB NOT NULL)"),
         QStringLiteral("CREATE TABLE IF NOT EXISTS filed_articles (id INTEGER PRIMARY KEY, scope TEXT NOT NULL, folder TEXT NOT NULL, source_group TEXT NOT NULL, message_id TEXT NOT NULL, subject TEXT, author TEXT, date TEXT, refs TEXT, lines INTEGER, bytes INTEGER, raw_headers TEXT, body BLOB NOT NULL, UNIQUE(scope,folder,message_id))"),
         QStringLiteral("CREATE TABLE IF NOT EXISTS saved_folders (scope TEXT NOT NULL,path TEXT NOT NULL,parent TEXT NOT NULL,name TEXT NOT NULL,PRIMARY KEY(scope,path))"),
         QStringLiteral("CREATE TABLE IF NOT EXISTS article_routes (id INTEGER PRIMARY KEY,scope TEXT NOT NULL,folder TEXT NOT NULL,field TEXT NOT NULL,pattern TEXT NOT NULL,UNIQUE(scope,folder,field,pattern))"),
@@ -58,6 +60,14 @@ bool Database::open(const QString &path, QString *error)
             if (error) *error = query.lastError().text();
             return false;
         }
+    }
+    bool hasFiledRead = false;
+    if (!query.exec("PRAGMA table_info(filed_articles)")) return false;
+    while (query.next()) hasFiledRead |= query.value(1).toString() == "is_read";
+    query.finish();
+    if (!hasFiledRead && !query.exec("ALTER TABLE filed_articles ADD COLUMN is_read INTEGER NOT NULL DEFAULT 0")) {
+        if (error) *error = query.lastError().text();
+        return false;
     }
     bool hasRawHeaders = false;
     if (query.exec(QStringLiteral("PRAGMA table_info(articles)"))) {
@@ -108,6 +118,52 @@ bool Database::validSnapshot(const QString &path)
     return check.exec("PRAGMA quick_check") && check.next() && check.value(0).toString() == "ok" && !check.next();
 }
 
+qint64 Database::recordPost(const PostRecord &post, const QByteArray &source)
+{
+    QSqlQuery q(m_db);
+    q.prepare("INSERT INTO posting_history(scope,server,identity,groups_text,subject,message_id,state,created,source) "
+              "VALUES(?,?,?,?,?,?,'pending',?,?)");
+    for (const auto &value : {post.scope,post.server,post.identity,post.groups,post.subject,post.messageId,
+                              QDateTime::currentDateTimeUtc().toString(Qt::ISODate)}) q.addBindValue(value);
+    q.addBindValue(source);
+    return q.exec() ? q.lastInsertId().toLongLong() : 0;
+}
+
+bool Database::updatePost(qint64 id, const QString &state, const QString &detail, const QString &serverId)
+{
+    QSqlQuery q(m_db);
+    q.prepare("UPDATE posting_history SET state=?,detail=?,message_id=COALESCE(NULLIF(?,''),message_id) WHERE id=?");
+    q.addBindValue(state);
+    q.addBindValue(detail);
+    q.addBindValue(serverId);
+    q.addBindValue(id);
+    return q.exec() && q.numRowsAffected()==1;
+}
+
+QVector<Database::PostRecord> Database::postHistory(qint64 before, int limit) const
+{
+    QSqlQuery q(m_db);
+    q.prepare("SELECT id,scope,server,identity,groups_text,subject,message_id,state,detail,created FROM posting_history "
+              "WHERE (?=0 OR id<?) ORDER BY id DESC LIMIT ?");
+    q.addBindValue(before);
+    q.addBindValue(before);
+    q.addBindValue(limit);
+    QVector<PostRecord> rows;
+    if (q.exec()) while (q.next()) rows.append({q.value(0).toLongLong(),q.value(1).toString(),
+        q.value(2).toString(),q.value(3).toString(),q.value(4).toString(),q.value(5).toString(),
+        q.value(6).toString(),q.value(7).toString(),q.value(8).toString(),q.value(9).toString()});
+    return rows;
+}
+
+QByteArray Database::postSource(qint64 id,int limit) const
+{
+    QSqlQuery q(m_db);
+    q.prepare(limit<0 ? "SELECT source FROM posting_history WHERE id=?" : "SELECT substr(source,1,?) FROM posting_history WHERE id=?");
+    if (limit>=0) q.addBindValue(limit);
+    q.addBindValue(id);
+    return q.exec() && q.next() ? q.value(0).toByteArray() : QByteArray();
+}
+
 QStringList Database::savedFolders(const QString &scope) const
 {
     QSqlQuery query(m_db);
@@ -123,11 +179,11 @@ QVector<Database::Folder> Database::folderTree(const QString &scope) const
     QSqlQuery q(m_db);
     // A parent's path is shorter than every child path, including for migrated
     // root folders whose original display names already contained a slash.
-    q.prepare("SELECT path,parent,name FROM saved_folders WHERE scope=? ORDER BY length(path),path");
+    q.prepare("SELECT path,parent,name,(SELECT count(*) FROM filed_articles a WHERE a.scope=f.scope AND a.folder=f.path AND a.is_read=0) FROM saved_folders f WHERE scope=? ORDER BY length(path),path");
     q.addBindValue(scope);
     QVector<Folder> rows;
     if (q.exec()) while (q.next())
-        rows.append(Folder{q.value(0).toString(), q.value(1).toString(), q.value(2).toString()});
+        rows.append(Folder{q.value(0).toString(), q.value(1).toString(), q.value(2).toString(), q.value(3).toInt()});
     return rows;
 }
 
@@ -144,13 +200,71 @@ bool Database::createFolder(const QString &scope, const QString &parent, const Q
     return q.exec() && q.numRowsAffected() == 1;
 }
 
+bool Database::hasFiledArticle(const QString &scope,const QString &folder,const QString &id) const
+{
+    QSqlQuery q(m_db);
+    q.prepare("SELECT 1 FROM filed_articles WHERE scope=? AND folder=? AND message_id=?");
+    q.addBindValue(scope);
+    q.addBindValue(folder);
+    q.addBindValue(id);
+    return q.exec() && q.next();
+}
+
+bool Database::markFiledRead(const QString &scope, qint64 id)
+{
+    QSqlQuery q(m_db);
+    q.prepare("UPDATE filed_articles SET is_read=1 WHERE scope=? AND id=?");
+    q.addBindValue(scope);
+    q.addBindValue(id);
+    return q.exec() && q.numRowsAffected() == 1;
+}
+
+bool Database::relocateFolder(const QString &scope, const QString &path, const QString &parent, const QString &name)
+{
+    const QString label = name.trimmed();
+    if (label.isEmpty() || path.isEmpty() || !m_db.transaction()) return false;
+    const auto tree = folderTree(scope);
+    QHash<QString,QString> moved;
+    QSet<QString> existing;
+    for (const auto &f : tree) {
+        existing.insert(f.path);
+        if (f.path == path) moved.insert(path, parent.isEmpty() ? label : parent + " / " + label);
+        else if (moved.contains(f.parent)) moved.insert(f.path, moved.value(f.parent) + " / " + f.name);
+    }
+    auto fail = [this] { m_db.rollback(); return false; };
+    if (!moved.contains(path) || moved.contains(parent) || (!parent.isEmpty() && !existing.contains(parent))) return fail();
+    if (moved.value(path) == path) return m_db.commit();
+    for (const auto &dest : moved) if (existing.contains(dest)) return fail();
+    for (const auto &f : tree) {
+        if (!moved.contains(f.path)) continue;
+        QSqlQuery q(m_db);
+        const bool root = f.path == path;
+        q.prepare("UPDATE saved_folders SET path=?,parent=?,name=? WHERE scope=? AND path=?");
+        q.addBindValue(moved.value(f.path));
+        q.addBindValue(root ? (parent.isEmpty() ? QStringLiteral("") : parent) : moved.value(f.parent));
+        q.addBindValue(root ? label : f.name);
+        q.addBindValue(scope);
+        q.addBindValue(f.path);
+        if (!q.exec() || q.numRowsAffected() != 1) return fail();
+        for (const QString table : {QStringLiteral("filed_articles"), QStringLiteral("article_routes")}) {
+            q.prepare("UPDATE " + table + " SET folder=? WHERE scope=? AND folder=?");
+            q.addBindValue(moved.value(f.path));
+            q.addBindValue(scope);
+            q.addBindValue(f.path);
+            if (!q.exec()) return fail();
+        }
+    }
+    if (!m_db.commit()) return fail();
+    return true;
+}
+
 bool Database::transferFiledArticle(const QString &scope, qint64 id, const QString &from, const QString &to, bool move)
 {
     if (from == to || to.isEmpty()) return false;
     QSqlQuery query(m_db);
     const QString operation = move ? QStringLiteral("UPDATE filed_articles SET folder=?")
-        : QStringLiteral("INSERT INTO filed_articles(folder,scope,source_group,message_id,subject,author,date,refs,lines,bytes,raw_headers,body) "
-                         "SELECT ?,scope,source_group,message_id,subject,author,date,refs,lines,bytes,raw_headers,body FROM filed_articles");
+        : QStringLiteral("INSERT INTO filed_articles(folder,scope,source_group,message_id,subject,author,date,refs,lines,bytes,raw_headers,body,is_read) "
+                         "SELECT ?,scope,source_group,message_id,subject,author,date,refs,lines,bytes,raw_headers,body,is_read FROM filed_articles");
     query.prepare(operation + " WHERE scope=? AND id=? AND folder=? AND EXISTS(SELECT 1 FROM saved_folders WHERE scope=? AND path=?)");
     query.addBindValue(to);
     query.addBindValue(scope);
@@ -216,13 +330,18 @@ bool Database::routeArticle(const QString &scope, const QString &group, const Ar
     return false;
 }
 
+// Refiling updates the archived payload while preserving its stable row ID and read state.
+static const QString updateFiledPayload = QStringLiteral(
+    " ON CONFLICT(scope,folder,message_id) DO UPDATE SET source_group=excluded.source_group,"
+    "subject=excluded.subject,author=excluded.author,date=excluded.date,refs=excluded.refs,"
+    "lines=excluded.lines,bytes=excluded.bytes,raw_headers=excluded.raw_headers,body=excluded.body");
+
 bool Database::fileOpenedArticle(const QString &scope, const QString &folder, const QString &group, const Article &article, bool preserveExisting)
 {
     if (folder.trimmed().isEmpty() || !isValidMessageId(article.header.messageId)) return false;
     QSqlQuery query(m_db);
-    const QString insert = preserveExisting ? QStringLiteral("INSERT") : QStringLiteral("INSERT OR REPLACE");
-    query.prepare(insert + " INTO filed_articles(scope,folder,source_group,message_id,subject,author,date,refs,lines,bytes,raw_headers,body) "
-                  "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)" + (preserveExisting ? QStringLiteral(" ON CONFLICT(scope,folder,message_id) DO NOTHING") : QString()));
+    query.prepare("INSERT INTO filed_articles(scope,folder,source_group,message_id,subject,author,date,refs,lines,bytes,raw_headers,body) "
+                  "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)" + (preserveExisting ? QStringLiteral(" ON CONFLICT(scope,folder,message_id) DO NOTHING") : updateFiledPayload));
     const auto &h = article.header;
     query.addBindValue(scope);
     query.addBindValue(folder.trimmed());
@@ -244,9 +363,9 @@ bool Database::fileCachedArticle(const QString &scope, const QString &folder, co
 {
     if (folder.trimmed().isEmpty() || group.isEmpty() || header.messageId.isEmpty()) return false;
     QSqlQuery query(m_db);
-    query.prepare("INSERT OR REPLACE INTO filed_articles(scope,folder,source_group,message_id,subject,author,date,refs,lines,bytes,raw_headers,body) "
+    query.prepare("INSERT INTO filed_articles(scope,folder,source_group,message_id,subject,author,date,refs,lines,bytes,raw_headers,body) "
                   "SELECT ?,?,?,message_id,subject,author,date,references_text,lines,bytes,raw_headers,body FROM articles "
-                  "WHERE group_name=? AND number=? AND message_id=? AND body IS NOT NULL");
+                  "WHERE group_name=? AND number=? AND message_id IS ? AND body IS NOT NULL" + updateFiledPayload);
     query.addBindValue(scope);
     query.addBindValue(folder.trimmed());
     query.addBindValue(group);
@@ -259,13 +378,13 @@ bool Database::fileCachedArticle(const QString &scope, const QString &folder, co
 QVector<Database::SavedRow> Database::filedArticles(const QString &scope, const QString &folder) const
 {
     QSqlQuery query(m_db);
-    query.prepare("SELECT id,subject,author,source_group FROM filed_articles WHERE scope=? AND folder=? ORDER BY date DESC,id DESC");
+    query.prepare("SELECT id,subject,author,source_group,is_read FROM filed_articles WHERE scope=? AND folder=? ORDER BY date DESC,id DESC");
     query.addBindValue(scope);
     query.addBindValue(folder);
     QVector<SavedRow> rows;
     if (query.exec()) while (query.next())
         rows.append(SavedRow{query.value(0).toLongLong(), query.value(1).toString(),
-                             query.value(2).toString(), query.value(3).toString()});
+                             query.value(2).toString(), query.value(3).toString(), query.value(4).toBool()});
     return rows;
 }
 
@@ -352,7 +471,10 @@ bool Database::saveHeaders(const QString &group, const QVector<ArticleHeader> &h
     // would delete and recreate the row, wiping the cached body and local
     // read state every time a group was refreshed.
     query.prepare(QStringLiteral("INSERT INTO articles(group_name, number, subject, author, date, message_id, references_text, bytes, lines, read) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
-                                  "ON CONFLICT(group_name, number) DO UPDATE SET subject=excluded.subject, author=excluded.author, date=excluded.date, message_id=excluded.message_id, references_text=excluded.references_text, bytes=excluded.bytes, lines=excluded.lines"));
+                                  "ON CONFLICT(group_name, number) DO UPDATE SET subject=excluded.subject, author=excluded.author, date=excluded.date, message_id=excluded.message_id, references_text=excluded.references_text, bytes=excluded.bytes, lines=excluded.lines,"
+                                  "body=CASE WHEN articles.message_id IS excluded.message_id THEN articles.body END,"
+                                  "raw_headers=CASE WHEN articles.message_id IS excluded.message_id THEN articles.raw_headers END,"
+                                  "read=CASE WHEN articles.message_id IS excluded.message_id THEN articles.read ELSE excluded.read END"));
     for (const auto &article : headers) {
         if (article.number <= 0) continue;
         query.bindValue(0, group); query.bindValue(1, article.number); query.bindValue(2, article.subject);
@@ -396,6 +518,43 @@ bool Database::markMessageIdRead(const QString &messageId, bool read)
     const bool ok = query.exec();
     if (!ok) qCWarning(scoutDatabaseLog) << "Marking cross-post read state failed" << messageId << query.lastError().text();
     return ok;
+}
+
+QSet<qint64> Database::cachedBodyNumbers(const QString &group) const
+{
+    QSqlQuery query(m_db);
+    query.prepare("SELECT number FROM articles WHERE group_name=? AND body IS NOT NULL");
+    query.addBindValue(group);
+    QSet<qint64> result;
+    if (query.exec()) while (query.next()) result.insert(query.value(0).toLongLong());
+    return result;
+}
+
+bool Database::cachedBody(const QString &group, const ArticleHeader &header, Article *out) const
+{
+    QSqlQuery query(m_db);
+    query.prepare("SELECT body,raw_headers FROM articles WHERE group_name=? AND number=? AND message_id IS ? AND body IS NOT NULL");
+    query.addBindValue(group);
+    query.addBindValue(header.number);
+    query.addBindValue(header.messageId);
+    if (!query.exec() || !query.next()) return false;
+    out->header = header;
+    out->body = query.value(0).toByteArray();
+    out->rawHeaders = query.value(1).toString().split('\n', Qt::SkipEmptyParts);
+    return true;
+}
+
+bool Database::saveOfflineArticle(const QString &group, const ArticleHeader &expected, const Article &article)
+{
+    if (!expected.messageId.isEmpty() && article.header.messageId != expected.messageId) return false;
+    QSqlQuery query(m_db);
+    query.prepare("UPDATE articles SET body=?,raw_headers=? WHERE group_name=? AND number=? AND message_id IS ?");
+    query.addBindValue(article.body.isNull() ? QByteArray("") : article.body);
+    query.addBindValue(article.rawHeaders.join('\n'));
+    query.addBindValue(group);
+    query.addBindValue(expected.number);
+    query.addBindValue(expected.messageId);
+    return query.exec() && query.numRowsAffected() == 1;
 }
 
 bool Database::saveBody(const QString &messageId, const QByteArray &body)
@@ -543,4 +702,74 @@ QByteArray Database::body(const QString &messageId) const
     query.prepare(QStringLiteral("SELECT body FROM articles WHERE message_id=?"));
     query.addBindValue(messageId);
     return query.exec() && query.next() ? query.value(0).toByteArray() : QByteArray{};
+}
+
+// Read overview fields only. Link adjacent references so a later reply can still
+// reach a watched ancestor through a cached parent when its own chain is shortened.
+QVector<Database::WatchedRow> Database::watchedArticles(const QSet<QString> &anchors,
+        const QSet<QString> &scopes, QString *error) const
+{
+    QVector<WatchedRow> result;
+    if (anchors.isEmpty() || scopes.isEmpty()) return result;
+    QSqlQuery q(m_db);
+    q.setForwardOnly(true);
+    if (!q.exec("SELECT group_name,message_id,references_text,subject,author,read,date "
+                "FROM articles ORDER BY read,julianday(date),group_name,number")) {
+        if (error) *error = q.lastError().text();
+        return result;
+    }
+    QHash<QString, QSet<QString>> children;
+    QVector<WatchedRow> candidates;
+    QSet<QString> seen;
+    while (q.next()) {
+        const auto source = q.value(0).toString();
+        const auto colon = source.indexOf(':');
+        if (colon < 0 || !scopes.contains(source.left(colon))) continue;
+        const auto id = q.value(1).toString();
+        if (!isValidMessageId(id)) continue;
+        QString previous;
+        for (const auto &ref : extractMessageIds(q.value(2).toString())) {
+            if (!previous.isEmpty() && previous != ref) children[previous].insert(ref);
+            previous = ref;
+        }
+        if (!previous.isEmpty() && previous != id) children[previous].insert(id);
+        if (seen.contains(id)) continue;
+        seen.insert(id);
+        candidates.append({{}, id, source, q.value(3).toString(), q.value(4).toString(), q.value(5).toBool()});
+    }
+    QMultiHash<QString,QString> membership;
+    for (const auto &anchor : anchors) {
+        QStringList pending{anchor};
+        QSet<QString> visited;
+        while (!pending.isEmpty()) {
+            const auto id = pending.takeLast();
+            if (visited.contains(id)) continue;
+            visited.insert(id);
+            membership.insert(id, anchor);
+            const auto descendants = children.constFind(id);
+            if (descendants != children.cend())
+                for (const auto &child : descendants.value()) pending.append(child);
+        }
+    }
+    for (auto row : candidates) {
+        const auto roots = membership.values(row.id);
+        for (const auto &root : roots) {
+            row.anchor = root;
+            result.append(row);
+        }
+    }
+    return result;
+}
+
+bool Database::pluginCachedText(const QString &scopedGroup, qint64 number, const QString &id, Article *out) const
+{
+    QSqlQuery q(m_db);
+    q.prepare("SELECT substr(body,1,4194305),raw_headers FROM articles WHERE group_name=? AND number=? AND message_id=?");
+    q.addBindValue(scopedGroup); q.addBindValue(number); q.addBindValue(id);
+    if (!q.exec()) return false;
+    if (q.next()) {
+        if (!q.isNull(0)) out->body = q.value(0).toByteArray();
+        out->rawHeaders = q.value(1).toString().split('\n', Qt::SkipEmptyParts);
+    }
+    return true;
 }

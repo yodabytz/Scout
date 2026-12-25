@@ -1,3 +1,12 @@
+# Scout 0.1.8
+
+- Watch threads or individual branches and return to the first unread reply. Reading settings let you remember collapsed branches or switch to a flat article list sorted by date.
+- Make a thread or unread articles available offline. Rename and move saved folders, import messages and track unread totals across subfolders.
+- Choose spelling suggestions, learn a word or ignore it for the current draft. Personal words are included in profile backups.
+- Inspect outgoing articles in Outbox and Sent. Sign text posts with GnuPG and choose whether to include your public key for each posting profile.
+- Set a theme per profile and see X-Face images beside article titles.
+- Install and manage plugins from Settings on Windows, macOS and Linux. GhostPost 0.1.3 provides a separate Mixmin posting identity and optional proxy. Followup Scout 0.1.0 previews public reply destinations and can direct future replies to one group.
+
 # Scout 0.1.7
 
 Scout 0.1.7 adds saved folders, routing, reader tabs, portable profiles, binary posting and downloads, and theme controls.

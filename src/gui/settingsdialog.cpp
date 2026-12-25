@@ -1,4 +1,9 @@
+#include "themesettings.h"
 #include "settingsdialog.h"
+#include "nntp/nntpclient.h"
+#include <QDesktopServices>
+#include <QMenu>
+#include <QUrl>
 #include "core/article.h"
 #include <QScrollArea>
 #include <QAction>
@@ -90,7 +95,23 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent)
     identityButtons->addWidget(m_deleteIdentity);
     identityButtons->addStretch();
     profileForm->addRow(QString(), identityButtons);
+    m_profileTheme = new QComboBox(profilePage);
+    m_profileTheme->setObjectName("postingProfileTheme");
+    m_profileTheme->addItem(tr("Use Scout’s theme"), QString());
+    QSettings themeSettings;
+    for (const auto &theme : ScoutThemes::installedThemeNames(themeSettings))
+        m_profileTheme->addItem(theme, theme);
+    profileForm->addRow(tr("Theme:"), m_profileTheme);
     profileForm->addRow(tr("From address:"), m_from); profileForm->addRow(tr("Real name:"), m_realName); profileForm->addRow(tr("Organization:"), m_organization); profileForm->addRow(tr("Signature:"), m_signature); profileForm->addRow(tr("X-Face:"), m_xface);
+    m_pgpFingerprint = new QLineEdit(profilePage);
+    m_pgpFingerprint->setPlaceholderText(tr("Optional · match From address when blank"));
+    profileForm->addRow(tr("OpenPGP key fingerprint:"), m_pgpFingerprint);
+    m_profilePublicKey = new QComboBox(profilePage);
+    m_profilePublicKey->setObjectName("profilePublicKeyInPosts");
+    m_profilePublicKey->addItem(tr("Use Writing default"), QString());
+    m_profilePublicKey->addItem(tr("Include my public key"), "include");
+    m_profilePublicKey->addItem(tr("Leave my public key out"), "omit");
+    profileForm->addRow(tr("Public key in posts:"), m_profilePublicKey);
     m_replyIntroduction = new QPlainTextEdit(profilePage);
     m_replyIntroduction->setObjectName(QStringLiteral("replyIntroduction"));
     m_replyIntroduction->setTabChangesFocus(true);
@@ -148,11 +169,25 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent)
     connect(removeCustomHeader, &QPushButton::clicked, this, [this] {
         if (m_customHeaders->currentRow() >= 0) m_customHeaders->removeRow(m_customHeaders->currentRow());
     });
-    auto *readingPage = new QWidget(this); auto *readingLayout = new QVBoxLayout(readingPage); readingLayout->addWidget(new QLabel(tr("Reading"), readingPage)); readingLayout->addWidget(new QLabel(tr("Header retrieval, threading and article appearance can be adjusted from the main View menu and toolbar."), readingPage)); readingLayout->addWidget(m_connectOnStartup);
+    auto *readingPage = new QWidget(this); auto *readingLayout = new QVBoxLayout(readingPage); readingLayout->addWidget(new QLabel(tr("Reading"), readingPage)); readingLayout->addWidget(m_connectOnStartup);
     m_syncCrossposts = new QCheckBox(tr("Synchronize read state for cross-posted articles"), readingPage);
     m_syncCrossposts->setToolTip(tr("Reading a cross-posted article in one subscribed group marks the same Message-ID read in your other subscribed groups."));
     m_syncCrossposts->setChecked(QSettings().value(QStringLiteral("reading/synchronizeCrosspostReadState"), true).toBool());
     readingLayout->addWidget(m_syncCrossposts);
+    m_readerLetters = new QCheckBox(tr("Enable single-letter reader shortcuts (N: next unread, J: next unread thread)"),readingPage);
+    readingLayout->addWidget(m_readerLetters);
+    m_threadArticles = new QCheckBox(tr("Group articles into threads"), readingPage);
+    m_threadArticles->setObjectName("threadArticles");
+    m_threadArticles->setChecked(QSettings().value("reading/threadArticles", true).toBool());
+    m_threadArticles->setToolTip(tr("Turn off to list each article separately by date."));
+    readingLayout->addWidget(m_threadArticles);
+    m_rememberBranches = new QCheckBox(tr("Remember collapsed branches"), readingPage);
+    m_rememberBranches->setChecked(QSettings().value("reading/rememberBranches", false).toBool());
+    readingLayout->addWidget(m_rememberBranches);
+    m_rememberBranches->setEnabled(m_threadArticles->isChecked());
+    connect(m_threadArticles, &QCheckBox::toggled, m_rememberBranches, &QWidget::setEnabled);
+    m_showPgpKeys = new QCheckBox(tr("Show OpenPGP public key blocks in articles"), readingPage);
+    readingLayout->addWidget(m_showPgpKeys);
     readingLayout->addStretch();
     auto *lookPage = new QWidget(this); auto *lookLayout = new QVBoxLayout(lookPage); lookLayout->addWidget(new QLabel(tr("Look & Feel"), lookPage)); lookLayout->addWidget(new QLabel(tr("Use View → Customize Theme to change fonts, quote colors, header colors and light/dark appearance."), lookPage)); lookLayout->addStretch();
     auto *postingPage = new QWidget(this); auto *postingLayout = new QVBoxLayout(postingPage); postingLayout->addWidget(new QLabel(tr("Posting"), postingPage)); postingLayout->addWidget(new QLabel(tr("Posting identities and server selection are managed on the Profiles and Servers pages."), postingPage)); postingLayout->addStretch();
@@ -160,12 +195,20 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent)
     writingLayout->addWidget(new QLabel(tr("Writing Assistance"), writingPage));
     m_spellCheckEnabled = new QCheckBox(tr("Enable offline spell checking in the composer"), writingPage);
     m_dictionaryPath = new QLineEdit(writingPage);
+#ifdef Q_OS_MACOS
+    m_dictionaryPath->setPlaceholderText(tr("Use macOS spelling, or choose a Hunspell dictionary"));
+    m_dictionaryPath->setToolTip(tr("For Hunspell suggestions and word forms, keep the matching .aff file beside the .dic file."));
+#else
     m_dictionaryPath->setPlaceholderText(tr("Optional Hunspell .dic file; Scout also checks common system locations"));
+#endif
     auto *browseDictionary = new QPushButton(tr("Choose dictionary…"), writingPage);
     auto *dictionaryRow = new QHBoxLayout; dictionaryRow->addWidget(m_dictionaryPath, 1); dictionaryRow->addWidget(browseDictionary);
     writingLayout->addWidget(m_spellCheckEnabled); writingLayout->addWidget(new QLabel(tr("Dictionary:"), writingPage)); writingLayout->addLayout(dictionaryRow);
     writingLayout->addWidget(new QLabel(tr("Scout checks locally and never uploads draft text for spellchecking."), writingPage));
     connect(browseDictionary, &QPushButton::clicked, this, [this] { const auto path = QFileDialog::getOpenFileName(this, tr("Choose Hunspell dictionary"), {}, tr("Dictionary files (*.dic);;All files (*)")); if (!path.isEmpty()) m_dictionaryPath->setText(path); });
+    m_includePgpKey = new QCheckBox(tr("Include my OpenPGP public key by default when posting"), writingPage);
+    m_includePgpKey->setToolTip(tr("Publishes your public certificate, including its user IDs."));
+    writingLayout->addWidget(m_includePgpKey);
     writingLayout->addStretch();
     auto *advancedPage = new QWidget(this); auto *advancedLayout = new QVBoxLayout(advancedPage); advancedLayout->addWidget(new QLabel(tr("Advanced"), advancedPage)); advancedLayout->addWidget(new QLabel(tr("Connection diagnostics are available from Help → Open Log Folder."), advancedPage)); advancedLayout->addStretch();
 
@@ -191,6 +234,12 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent)
 
     m_sections = new QListWidget(this); m_sections->addItems({tr("Servers"), tr("Profiles"), tr("Reading"), tr("Look & Feel"), tr("Posting"), tr("Writing"), tr("Language"), tr("Advanced")});  m_sections->setMinimumWidth(145); m_sections->setMaximumWidth(200); m_sections->setCurrentRow(0);
     m_pages = new QStackedWidget(this); m_pages->addWidget(serverPage); m_pages->addWidget([&] { auto *scroll = new QScrollArea(this); scroll->setWidgetResizable(true); scroll->setFrameShape(QFrame::NoFrame); scroll->setWidget(profilePage); return scroll; }()); m_pages->addWidget(readingPage); m_pages->addWidget(lookPage); m_pages->addWidget(postingPage); m_pages->addWidget(writingPage); m_pages->addWidget(languagePage); m_pages->addWidget(advancedPage);
+    auto *pluginPage = new QWidget(this);
+    auto *pluginLayout = new QVBoxLayout(pluginPage);
+    auto *manage = new QPushButton(tr("Manage Plugins…"), pluginPage);
+    pluginLayout->addWidget(manage); pluginLayout->addStretch();
+    connect(manage, &QPushButton::clicked, this, &SettingsDialog::managePluginsRequested);
+    m_sections->addItem(tr("Plugins")); m_pages->addWidget(pluginPage);
     connect(m_sections, &QListWidget::currentRowChanged, m_pages, &QStackedWidget::setCurrentIndex);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
     connect(buttons, &QDialogButtonBox::accepted, this, &SettingsDialog::accept);
@@ -203,7 +252,11 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent)
             label->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         }
     }
-    QSettings settings; m_spellCheckEnabled->setChecked(settings.value(QStringLiteral("writing/spellCheckEnabled"), true).toBool()); m_dictionaryPath->setText(settings.value(QStringLiteral("writing/dictionaryPath")).toString()); const QString active = settings.value(QStringLiteral("activeProfile"), QStringLiteral("Default")).toString();
+    QSettings settings;
+    m_readerLetters->setChecked(settings.value("reading/letterShortcuts",true).toBool());
+    m_showPgpKeys->setChecked(settings.value("reading/showPgpKeys", false).toBool());
+    m_includePgpKey->setChecked(settings.value("writing/includePgpKey", false).toBool());
+    m_spellCheckEnabled->setChecked(settings.value(QStringLiteral("writing/spellCheckEnabled"), true).toBool()); m_dictionaryPath->setText(settings.value(QStringLiteral("writing/dictionaryPath")).toString()); const QString active = settings.value(QStringLiteral("activeProfile"), QStringLiteral("Default")).toString();
     m_servers = settings.value("profileNames", QStringList{"Default"}).toStringList();
     m_activeServer = m_servers.contains(active) ? active : m_servers.value(0);
     m_identities = settings.value("postingProfileNames", m_servers).toStringList();
@@ -240,7 +293,10 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent)
     });
     connect(addIdentity, &QPushButton::clicked, this, [this] { newEntry(false); });
     connect(m_deleteIdentity, &QPushButton::clicked, this, &SettingsDialog::deleteIdentity);
-    connect(m_addProfile, &QPushButton::clicked, this, [this] { newEntry(true); });
+    auto *newServerMenu = new QMenu(m_addProfile);
+    newServerMenu->addAction(tr("Other news server…"), this, [this] { newEntry(true); });
+    newServerMenu->addAction(tr("RootBadger…"), this, &SettingsDialog::addRootBadger);
+    m_addProfile->setMenu(newServerMenu);
     connect(m_removeProfile, &QPushButton::clicked, this, [this] {
         if (m_server.isEmpty() || QMessageBox::question(this, tr("Delete server"),
             tr("Delete the saved connection and login for %1? Posting profiles and downloaded articles will be kept.").arg(m_serverLabels.value(m_server)),
@@ -311,6 +367,11 @@ void SettingsDialog::accept()
     const QVariantMap preferences{
         {"activeProfile", m_activeServer}, {"profileNames", m_servers},
         {"postingProfileNames", m_identities}, {"interface/language", language},
+        {"writing/includePgpKey", m_includePgpKey->isChecked()},
+        {"reading/letterShortcuts",m_readerLetters->isChecked()},
+        {"reading/threadArticles",m_threadArticles->isChecked()},
+        {"reading/rememberBranches",m_rememberBranches->isChecked()},
+        {"reading/showPgpKeys", m_showPgpKeys->isChecked()},
         {"writing/spellCheckEnabled", m_spellCheckEnabled->isChecked()},
         {"writing/dictionaryPath", m_dictionaryPath->text().trimmed()},
         {"reading/synchronizeCrosspostReadState", m_syncCrossposts->isChecked()}
@@ -405,6 +466,9 @@ void SettingsDialog::captureIdentity()
     auto &data = m_identityEdits[m_identity];
     data = {{"from", fromAddress()}, {"realName", realName()}, {"organization", organization()},
             {"signature", signature()}, {"replyIntroduction", m_replyIntroduction->toPlainText()}, {"xface", xface()}};
+    data["publicKeyInPosts"] = m_profilePublicKey->currentData().toString();
+    data["themeName"] = m_profileTheme->currentData().toString();
+    data["pgpFingerprint"] = m_pgpFingerprint->text().trimmed();
     int count = 0;
     for (int row = 0; row < m_customHeaders->rowCount(); ++row) {
         const auto *name = m_customHeaders->item(row, 0);
@@ -456,11 +520,14 @@ void SettingsDialog::selectIdentity(const QString &name)
         if (m_deletedIdentities.contains(name)) return fallback;
         return settings.value(prefix + key, settings.value("profile/" + key, fallback));
     };
+    m_profilePublicKey->setCurrentIndex(qMax(0, m_profilePublicKey->findData(value("publicKeyInPosts").toString())));
+    m_profileTheme->setCurrentIndex(qMax(0, m_profileTheme->findData(value("themeName").toString())));
     m_from->setText(value("from").toString());
     m_realName->setText(value("realName").toString());
     m_organization->setText(value("organization").toString());
     m_signature->setPlainText(value("signature").toString());
     m_xface->setText(value("xface").toString());
+    m_pgpFingerprint->setText(value("pgpFingerprint").toString());
     m_replyIntroduction->setPlainText(value("replyIntroduction", defaultReplyIntroduction()).toString());
     m_customHeaders->setRowCount(0);
     const int count = value("customHeaders/size").toInt();
@@ -509,6 +576,12 @@ void SettingsDialog::newEntry(bool server)
         QMessageBox::warning(this, title, tr("Choose a unique name without slashes."));
         return;
     }
+    addNamedEntry(server, name);
+}
+
+void SettingsDialog::addNamedEntry(bool server, const QString &name)
+{
+    auto &names = server ? m_servers : m_identities;
     const auto id = server && names.contains(name, Qt::CaseInsensitive)
         ? QUuid::createUuid().toString(QUuid::WithoutBraces) : name;
     names << id;
@@ -523,6 +596,88 @@ void SettingsDialog::newEntry(bool server)
         m_identityEdits.insert(name, {});
         selectIdentity(name);
     }
+}
+
+void SettingsDialog::addRootBadger()
+{
+    QDialog setup(this);
+    setup.setWindowTitle(tr("Add RootBadger"));
+    auto *layout = new QVBoxLayout(&setup);
+    auto *instructions = new QLabel(tr("Create and verify your RootBadger account in your browser. "
+                                       "In Account & security, create a newsreader password and enter it below."), &setup);
+    instructions->setWordWrap(true);
+    layout->addWidget(instructions);
+    auto *create = new QPushButton(tr("Create account…"), &setup);
+    layout->addWidget(create, 0, Qt::AlignLeft);
+    auto *form = new QFormLayout;
+    layout->addLayout(form);
+    auto *user = new QLineEdit(&setup);
+    auto *secret = new QLineEdit(&setup);
+    secret->setEchoMode(QLineEdit::Password);
+    form->addRow(tr("Username:"), user);
+    form->addRow(tr("Newsreader password:"), secret);
+    auto *identity = new QComboBox(&setup);
+    identity->addItems(m_identities);
+    identity->setCurrentText(m_identity);
+    form->addRow(tr("Posting profile:"), identity);
+    auto *startup = new QCheckBox(tr("Connect on startup"), &setup);
+    form->addRow(QString(), startup);
+    auto *status = new QLabel(&setup);
+    status->setWordWrap(true);
+    layout->addWidget(status);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, &setup);
+    auto *signIn = buttons->addButton(tr("Sign in"), QDialogButtonBox::AcceptRole);
+    signIn->setEnabled(false);
+    layout->addWidget(buttons);
+    connect(create, &QPushButton::clicked, &setup, [&] {
+        if (!QDesktopServices::openUrl(QUrl(QStringLiteral("https://rootbadger.com/join"))))
+            status->setText(tr("Open https://rootbadger.com/join in your browser to create an account."));
+    });
+    const QString host = QStringLiteral("news.rootbadger.com");
+    const QString proxy = proxyType();
+    const QString proxyAddress = proxyHost();
+    const auto proxyNumber = proxyPort();
+    const auto networkProxy = proxy == "socks5" ? QNetworkProxy::Socks5Proxy :
+                              proxy == "http" ? QNetworkProxy::HttpProxy : QNetworkProxy::NoProxy;
+    auto update = [&] {
+        signIn->setEnabled(!user->text().trimmed().isEmpty() && !secret->text().isEmpty());
+    };
+    connect(user, &QLineEdit::textChanged, &setup, update);
+    connect(secret, &QLineEdit::textChanged, &setup, update);
+    connect(buttons, &QDialogButtonBox::rejected, &setup, &QDialog::reject);
+    connect(signIn, &QPushButton::clicked, &setup, [&] {
+        signIn->setEnabled(false);
+        user->setEnabled(false);
+        secret->setEnabled(false);
+        status->setText(tr("Checking newsreader login…"));
+        auto *client = new NntpClient(&setup);
+        connect(client, &NntpClient::connected, &setup, &QDialog::accept);
+        connect(client, &NntpClient::errorOccurred, &setup, [&, client] {
+            client->disconnect(&setup);
+            client->deleteLater();
+            status->setText(tr("Sign-in failed. Check the connection, username, and newsreader password."));
+            user->setEnabled(true);
+            secret->setEnabled(true);
+            update();
+        });
+        client->connectToServer(host, 563, user->text().trimmed(), secret->text(), true,
+                                networkProxy, proxyAddress, proxyNumber);
+    });
+    if (setup.exec() != QDialog::Accepted) return;
+    QString name = QStringLiteral("RootBadger");
+    for (int suffix = 2; m_serverLabels.values().contains(name, Qt::CaseInsensitive); ++suffix)
+        name = QStringLiteral("RootBadger (%1)").arg(suffix);
+    addNamedEntry(true, name);
+    m_host->setText(host);
+    m_port->setValue(563);
+    m_tls->setChecked(true);
+    m_user->setText(user->text().trimmed());
+    m_password->setText(secret->text());
+    m_assignedProfile->setCurrentText(identity->currentText());
+    m_connectOnStartup->setChecked(startup->isChecked());
+    m_proxyType->setCurrentIndex(m_proxyType->findData(proxy));
+    m_proxyHost->setText(proxyAddress);
+    m_proxyPort->setValue(proxyNumber);
 }
 
 void SettingsDialog::deleteIdentity()

@@ -40,6 +40,9 @@ public:
 
     void reject() override;
 
+signals:
+    void managePluginsRequested();
+
 protected:
     void accept() override;
 
@@ -50,6 +53,8 @@ private:
     void captureIdentity();
     void refreshSelectors();
     void newEntry(bool server);
+    void addNamedEntry(bool server, const QString &name);
+    void addRootBadger();
     void deleteIdentity();
     QStringList m_servers, m_identities;
     QString m_server, m_identity, m_activeServer;
@@ -63,6 +68,8 @@ private:
     QStackedWidget *m_pages;
     QListWidget *m_savedProfiles;
     QComboBox *m_editProfile;
+    QComboBox *m_profileTheme;
+    QComboBox *m_profilePublicKey;
     QComboBox *m_language;
     QPushButton *m_addProfile;
     QPushButton *m_removeProfile;
@@ -84,6 +91,12 @@ private:
     QTableWidget *m_customHeaders;
     bool m_saving = false;
     QCheckBox *m_syncCrossposts;
+    QLineEdit *m_pgpFingerprint;
+    QCheckBox *m_includePgpKey;
+    QCheckBox *m_readerLetters;
+    QCheckBox *m_threadArticles;
+    QCheckBox *m_rememberBranches;
+    QCheckBox *m_showPgpKeys;
     QCheckBox *m_spellCheckEnabled;
     QLineEdit *m_dictionaryPath;
 };

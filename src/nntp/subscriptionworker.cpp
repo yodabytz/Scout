@@ -9,6 +9,7 @@ void SubscriptionWorker::run()
     Database database;
     if (groups.isEmpty() || !database.connectFile(databasePath, false)) return;
     NntpClient client;
+    connect(&client,&NntpClient::groupCount,this,&SubscriptionWorker::groupCount,Qt::DirectConnection);
     QEventLoop loop;
     QTimer cancellation;
     connect(&cancellation, &QTimer::timeout, &loop, [&] { if (isInterruptionRequested()) loop.quit(); });

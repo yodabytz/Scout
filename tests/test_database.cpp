@@ -7,6 +7,31 @@
 class DatabaseTest : public QObject {
     Q_OBJECT
 private slots:
+    void watchTracksAncestryAcrossGroupsAndServers() {
+        Database db;
+        QVERIFY(db.open(":memory:"));
+        ArticleHeader root;
+        root.number = 1; root.messageId = "<root@test>"; root.subject = "Subject";
+        auto branch = root; branch.number = 2; branch.messageId = "<branch@test>"; branch.references = root.messageId;
+        auto sibling = branch; sibling.number = 3; sibling.messageId = "<sibling@test>";
+        auto late = branch; late.number = 4; late.messageId = "<late@test>"; late.subject = "Changed subject"; late.references = branch.messageId;
+        auto unrelated = root; unrelated.number = 5; unrelated.messageId = "<unrelated@test>";
+        QVERIFY(db.saveHeaders("b:two", {late, sibling, unrelated}));
+        QVERIFY(db.saveHeaders("a:one", {root, branch, late}));
+        QVERIFY(db.saveHeaders("deleted:old", {sibling}));
+        QVERIFY(db.markArticleRead("a:one", late.number));
+        const auto rows = db.watchedArticles({root.messageId, branch.messageId}, {"a","b"});
+        QHash<QString,QStringList> found;
+        for (const auto &row : rows) {
+            found[row.anchor].append(row.id);
+            if (row.id == late.messageId) QCOMPARE(row.source, "b:two");
+        }
+        QCOMPARE(found[root.messageId].size(), 4);
+        QCOMPARE(found[branch.messageId].size(), 2);
+        QVERIFY(found[branch.messageId].contains(late.messageId));
+        QVERIFY(!found[branch.messageId].contains(sibling.messageId));
+    }
+
     void storesHeadersAndBodies() {
         if (!QSqlDatabase::isDriverAvailable(QStringLiteral("QSQLITE")))
             QSKIP("Qt SQLite driver is not installed in this environment");

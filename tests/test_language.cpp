@@ -90,7 +90,7 @@ private slots:
             QCOMPARE(selector->currentData().toString(), QString("en"));
             QListWidget *sections = nullptr;
             for (auto *list : dialog.findChildren<QListWidget *>()) {
-                if (list->count() == 8) sections = list;
+                if (list->count() >= 7 && list->item(6)->text() == QCoreApplication::translate("SettingsDialog", "Language")) sections = list;
             }
             QVERIFY(sections);
             for (int row = 0; row < sections->count(); ++row) {

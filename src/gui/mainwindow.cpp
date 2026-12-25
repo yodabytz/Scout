@@ -1,3 +1,9 @@
+#include "themesettings.h"
+#include "openpgp.h"
+#include "xface/xface.h"
+#include "plugins/pluginhost.h"
+#include "plugins/postingroute.h"
+#include "composerspelling.h"
 #include "emojipicker.h"
 #include "mainwindow.h"
 #include "scout_version.h"
@@ -8,6 +14,8 @@
 #include "newsgroupedit.h"
 #include "storage/database.h"
 #include "storage/transfer.h"
+#include <QStackedWidget>
+#include <QDropEvent>
 #include <QThread>
 #include <QFutureWatcher>
 #include <QPromise>
@@ -195,21 +203,6 @@ bool safeThemeName(const QString &name)
         && !name.contains(QChar::Null) && !name.contains(QRegularExpression(QStringLiteral("[\\x00-\\x1f]")));
 }
 
-QStringList installedThemeNames(QSettings &settings)
-{
-    QStringList names = settings.value(QStringLiteral("appearance/themeNames")).toStringList();
-    settings.beginGroup(QStringLiteral("appearance/themes"));
-    names.append(settings.childGroups());
-    settings.endGroup();
-    names.append(settings.value(QStringLiteral("appearance/themeName")).toString());
-    names.removeAll(QString());
-    names.removeAll(QStringLiteral("Default"));
-    names.removeDuplicates();
-    std::sort(names.begin(), names.end(), [](const QString &a, const QString &b) { return QString::localeAwareCompare(a, b) < 0; });
-    names.prepend(QStringLiteral("Default"));
-    return names;
-}
-
 bool safeThemeRelativePath(const QString &path)
 {
     if (path.isEmpty() || QDir::isAbsolutePath(path) || path.contains(QChar::Null)) return false;
@@ -364,6 +357,37 @@ static QString readableBodyText(const QByteArray &body)
     return output;
 }
 
+class ArticleFaceLabel final : public QLabel {
+public:
+    // Only request horizontal space. The title and Headers button set the height.
+    QSize sizeHint() const override { return QSize(48 + contentsMargins().right(),0); }
+    QSize minimumSizeHint() const override { return QSize(0,0); }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        const QPixmap image = pixmap();
+        if (image.isNull()) return;
+        const QRect area = contentsRect();
+        const int side = qMin(48,qMin(area.width(),area.height()));
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::SmoothPixmapTransform);
+        painter.drawPixmap(QRect(area.right()-side+1,area.center().y()-(side-1)/2,side,side),image,image.rect());
+    }
+};
+
+static QLabel *articleFaceLabel(QHBoxLayout *header)
+{
+    auto *face = new ArticleFaceLabel;
+    face->setObjectName("articleXFace");
+    face->setAccessibleName(QObject::tr("Author’s X-Face"));
+    face->setToolTip(QObject::tr("Author’s X-Face"));
+    face->setSizePolicy(QSizePolicy::Fixed,QSizePolicy::Ignored);
+    face->hide();
+    header->addWidget(face);
+    return face;
+}
+
 static QByteArray mimeHeader(const QByteArray &headers, const QByteArray &name)
 {
     QByteArray value;
@@ -389,6 +413,21 @@ static QByteArray decodeMimeTransfer(const QByteArray &payload, const QByteArray
     if (encoding.trimmed().compare("quoted-printable", Qt::CaseInsensitive) == 0) return decodeQuotedPrintable(payload);
     return payload;
 }
+
+class FolderTree final : public QTreeWidget {
+public:
+    std::function<void(QString,QString)> moveFolder;
+protected:
+    void dropEvent(QDropEvent *event) override {
+        if (event->source() != this || !currentItem()) return;
+        auto *target = itemAt(event->position().toPoint());
+        const auto source = currentItem()->data(0,Qt::UserRole).toString();
+        if (source.isEmpty()) return;
+        const auto destination = target ? target->data(0,Qt::UserRole).toString() : QString();
+        event->ignore(); // The database owns the move. Qt must not delete source rows after the drag.
+        QTimer::singleShot(0,this,[this,source,destination]{ moveFolder(source,destination); });
+    }
+};
 
 static QMap<QString, QString> normalizedArticleFields(const QStringList &rawHeaders)
 {
@@ -435,7 +474,7 @@ static MimeDisplay parseMimeDisplay(const Article &article)
                 display.blocks.append(MimeBlock{true, mimeType, decodedBody});
             }
             display.parsed = !display.images.isEmpty();
-        } else if (type.isEmpty() || type.startsWith("text/")) {
+        } else if (type.isEmpty() || type.startsWith("text/") || (mimeBaseType(type) == "application/pgp-keys" && decodedBody.startsWith("-----BEGIN PGP PUBLIC KEY BLOCK-----"))) {
             display.parsed = true;
             display.text = decodedBody;
             display.blocks.append(MimeBlock{false, {}, decodedBody});
@@ -464,7 +503,8 @@ static MimeDisplay parseMimeDisplay(const Article &article)
                 display.images.append(InlineImagePart{mimeType, decoded});
                 display.blocks.append(MimeBlock{true, mimeType, decoded});
             }
-        } else if (typeHeader.trimmed().toLower().startsWith("text/plain")) {
+        } else if (typeHeader.trimmed().toLower().startsWith("text/plain") ||
+                   (mimeBaseType(typeHeader).toLower() == "application/pgp-keys" && decoded.startsWith("-----BEGIN PGP PUBLIC KEY BLOCK-----"))) {
             display.text += decoded;
             if (!display.text.endsWith('\n')) display.text += '\n';
             display.blocks.append(MimeBlock{false, {}, decoded});
@@ -481,6 +521,11 @@ static MimeDisplay parseMimeDisplay(const Article &article)
     return display;
 }
 
+// Branch roles belong to a single rendered view. Only valid Message-IDs are persisted.
+static constexpr int foldedRole = Qt::UserRole + 20;
+static constexpr int unreadInsideRole = Qt::UserRole + 21;
+static constexpr int eligibleUnreadRole = Qt::UserRole + 22;
+
 class ArticleTreeWidget final : public QTreeWidget {
 public:
     using QTreeWidget::QTreeWidget;
@@ -491,7 +536,7 @@ protected:
         QStyleOptionViewItem rowOption(option);
         if (!(option.state & QStyle::State_Selected)) {
             const QSettings settings;
-            const QString themeName = settings.value(QStringLiteral("appearance/themeName"), QStringLiteral("Default")).toString();
+            const QString themeName = property("scoutTheme").toString();
             const bool dark = settings.value(QStringLiteral("appearance/darkMode"), false).toBool();
             const QString mode = dark ? QStringLiteral("dark") : QStringLiteral("light");
             auto themeColor = [&](const QString &name, const QColor &fallback) {
@@ -520,7 +565,7 @@ protected:
         // Keep the native expander for conversation roots, but leave reply
         // rows visually clean. Their child state remains expandable because
         // this only suppresses painting, not the model's branch state.
-        if (index.parent().isValid()) return;
+        if (index.parent().isValid() && !property("rememberBranches").toBool()) return;
         QTreeWidget::drawBranches(painter, rect, index);
     }
 };
@@ -550,7 +595,7 @@ public:
         if (!index.isValid()) return;
         QStyleOptionViewItem themedOption(option);
         const QSettings stripeSettings;
-        const QString stripeThemeName = stripeSettings.value(QStringLiteral("appearance/themeName"), QStringLiteral("Default")).toString();
+        const QString stripeThemeName = m_tree->property("scoutTheme").toString();
         if (!(option.state & QStyle::State_Selected)) {
             const bool dark = stripeSettings.value(QStringLiteral("appearance/darkMode"), false).toBool();
             const QString stripeMode = dark ? QStringLiteral("dark") : QStringLiteral("light");
@@ -612,7 +657,7 @@ public:
         const int bottom = contentOption.rect.bottom();
         QSettings settings;
         const bool dark = settings.value(QStringLiteral("appearance/darkMode"), false).toBool();
-        const QString themeName = settings.value(QStringLiteral("appearance/themeName"), QStringLiteral("Default")).toString();
+        const QString themeName = stripeThemeName;
         const QString mode = dark ? QStringLiteral("dark") : QStringLiteral("light");
         const QVariant borderValue = settings.value(QStringLiteral("appearance/themes/%1/%2/border").arg(themeName, mode));
         QColor border = borderValue.canConvert<QColor>() ? borderValue.value<QColor>() : QColor(borderValue.toString());
@@ -852,6 +897,23 @@ protected:
     }
 };
 
+static void addPgpVerification(QTextBrowser *reader, QBoxLayout *layout)
+{
+    auto *button = new QToolButton;
+    button->setText(QObject::tr("Verify OpenPGP signature…"));
+    button->hide();
+    layout->addWidget(button, 0, Qt::AlignLeft);
+    reader->setProperty("pgpVerifyButton", QVariant::fromValue(button));
+    QObject::connect(button, &QToolButton::clicked, reader, [reader] {
+        QByteArray verified;
+        const auto message = OpenPgp::verify(reader, reader->property("pgpSignedBody").toByteArray(), &verified);
+        QMessageBox result(QMessageBox::Information, QObject::tr("OpenPGP signature"), message, QMessageBox::Ok, reader);
+        result.setTextFormat(Qt::PlainText);
+        if (!verified.isEmpty()) result.setDetailedText(QString::fromUtf8(verified));
+        result.exec();
+    });
+}
+
 MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_database(new Database(this)), m_client(new NntpClient(this))
 {
     setWindowTitle(tr("Scout Newsreader")); resize(1200, 760);
@@ -863,7 +925,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_database(new Da
     m_countPool.setMaxThreadCount(1);
     loadScoreRules();
 
-    m_groups = new QTreeWidget; m_groups->setObjectName(QStringLiteral("groupsView")); m_groups->setColumnCount(2); m_groups->setHeaderLabels({tr("Newsgroups"), tr("Unread")}); m_groups->setMinimumWidth(250); m_groups->setUniformRowHeights(true); m_groups->header()->setObjectName(QStringLiteral("groupsHeader")); m_groups->header()->setStretchLastSection(false); m_groups->header()->setSectionResizeMode(0, QHeaderView::Stretch); m_groups->header()->setSectionResizeMode(1, QHeaderView::Fixed); m_groups->setColumnWidth(0, 205); m_groups->setColumnWidth(1, 65);
+    m_groups = new QTreeWidget; m_groups->setObjectName(QStringLiteral("groupsView")); m_groups->setColumnCount(3); m_groups->setHeaderLabels({tr("Newsgroups"), tr("Unread"),tr("Server")}); m_groups->header()->setSectionResizeMode(2,QHeaderView::ResizeToContents); m_groups->headerItem()->setToolTip(2,tr("Last GROUP count reported by the server. A ~ indicates an estimate from the directory article-number range, which can include gaps.")); m_groups->setMinimumWidth(250); m_groups->setUniformRowHeights(true); m_groups->header()->setObjectName(QStringLiteral("groupsHeader")); m_groups->header()->setStretchLastSection(false); m_groups->header()->setSectionResizeMode(0, QHeaderView::Stretch); m_groups->header()->setSectionResizeMode(1, QHeaderView::Fixed); m_groups->setColumnWidth(0, 205); m_groups->setColumnWidth(1, 65);
     m_groupSearch = new QLineEdit;
     m_groupSearch->setObjectName(QStringLiteral("groupSearch"));
     m_groupSearch->setPlaceholderText(tr("Search groups…"));
@@ -874,6 +936,26 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_database(new Da
     m_groupView = new GroupScopeComboBox;
     m_groupView->setObjectName(QStringLiteral("groupScope"));
     m_groupView->addItems({tr("All groups"), tr("Subscriptions only")});
+    auto *serverColumn = new QAction(tr("Show Server Count"), m_groups->header());
+    serverColumn->setObjectName("showServerCount");
+    serverColumn->setCheckable(true);
+    m_groups->header()->setContextMenuPolicy(Qt::ActionsContextMenu);
+    m_groups->header()->addAction(serverColumn);
+    auto columnKey = [this] {
+        return m_groupView->currentIndex() == 1 ? QStringLiteral("reading/serverCountSubscriptions")
+                                                : QStringLiteral("reading/serverCountDirectory");
+    };
+    auto restoreColumn = [this,serverColumn,columnKey] {
+        const QSignalBlocker block(serverColumn);
+        const bool visible = m_settings.value(columnKey(),m_groupView->currentIndex()==0).toBool();
+        serverColumn->setChecked(visible);
+        m_groups->setColumnHidden(2,!visible);
+    };
+    connect(m_groupView,&QComboBox::currentIndexChanged,this,restoreColumn);
+    connect(serverColumn,&QAction::toggled,this,[this,columnKey](bool visible) {
+        m_settings.setValue(columnKey(),visible);
+        m_groups->setColumnHidden(2,!visible);
+    });
     m_groupView->setMinimumHeight(34);
     auto *scopeOptions = new QListView(m_groupView);
     scopeOptions->setSpacing(2);
@@ -908,9 +990,24 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_database(new Da
     groupHeaderDivider->setFixedHeight(2);
     groupLayout->addWidget(groupHeaderDivider);
     groupLayout->addWidget(m_groups, 1);
-    m_savedFolders = new QTreeWidget;
+    auto *folderTree = new FolderTree;
+    m_savedFolders = folderTree;
+    folderTree->setDragDropMode(QAbstractItemView::InternalMove);
+    folderTree->setDragDropOverwriteMode(true);
+    folderTree->moveFolder = [this](const QString &path, const QString &parent) {
+        for (const auto &folder : m_database->folderTree(serverScopeId())) {
+            if (folder.path != path) continue;
+            if (m_database->relocateFolder(serverScopeId(), path, parent, folder.name)) {
+                closeFolderReader();
+                refreshSavedFolders();
+            } else setStatus(tr("Cannot move the folder to that location."));
+            break;
+        }
+    };
     m_savedFolders->setObjectName(QStringLiteral("savedFolderList"));
-    m_savedFolders->setHeaderLabel(tr("Saved Articles"));
+    m_savedFolders->setHeaderLabels({tr("Saved Articles"),tr("Unread")});
+    m_savedFolders->header()->setSectionResizeMode(0,QHeaderView::Stretch);
+    m_savedFolders->header()->setSectionResizeMode(1,QHeaderView::ResizeToContents);
     m_savedFolders->setRootIsDecorated(true);
     m_savedFolders->setMinimumHeight(88);
     m_savedFolders->setAccessibleName(tr("Saved Articles"));
@@ -923,6 +1020,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_database(new Da
         auto *previous = folders ? m_groups : m_savedFolders;
         auto *next = folders ? m_savedFolders : m_groups;
         previous->setProperty("listSearchText", m_groupSearch->text());
+        if (!folders) closeFolderReader();
         m_groups->setVisible(!folders);
         m_savedFolders->setVisible(folders);
         m_groupView->setEnabled(!folders);
@@ -944,6 +1042,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_database(new Da
             if (section == 0) listMenu->popup(tree->header()->mapToGlobal(QPoint(0, tree->header()->height())));
         });
     }
+    listMenu->addAction(tr("Watched Threads…"), this, &MainWindow::showWatchedThreads);
     auto createFolder = [this, switchList](const QString &parent) {
         bool ok = false;
         const auto label = parent.isEmpty() ? tr("Folder name:") : tr("Subfolder name in %1:").arg(parent);
@@ -975,11 +1074,28 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_database(new Da
         auto *row = m_savedFolders->itemAt(pos);
         if (row && row->data(0, Qt::UserRole).isValid()) {
             const QString path = row->data(0, Qt::UserRole).toString();
+            menu.addAction(tr("Import Articles…"), this, [this,path] { importArchive(path); });
+            menu.addAction(tr("Rename Folder…"), this, [this,path,row] {
+                bool ok = false;
+                const auto name = QInputDialog::getText(this,tr("Rename Folder"),tr("Name"),QLineEdit::Normal,row->text(0),&ok);
+                if (!ok) return;
+                const auto parent = row->parent() ? row->parent()->data(0,Qt::UserRole).toString() : QString();
+                if (m_database->relocateFolder(serverScopeId(),path,parent,name)) {
+                    closeFolderReader();
+                    refreshSavedFolders();
+                } else setStatus(tr("Could not rename the folder. Check the name and destination."));
+            });
             menu.addAction(tr("Routing Rules…"), this, [this, path] { editFolderRouting(path); });
             menu.addAction(tr("New Subfolder…"), this, [createFolder, path] { createFolder(path); });
         }
         menu.exec(m_savedFolders->viewport()->mapToGlobal(pos));
     });
+    for (bool expanded : {false,true}) {
+        connect(m_savedFolders, expanded ? &QTreeWidget::itemExpanded : &QTreeWidget::itemCollapsed,
+                this,[expanded](QTreeWidgetItem *item) {
+            item->setText(1,item->data(1, expanded ? Qt::UserRole : Qt::UserRole+1).toString());
+        });
+    }
     refreshSavedFolders();
     auto openFolder = [this](QTreeWidgetItem *row) {
         if (row && row->data(0, Qt::UserRole).isValid()) openSavedFolder(row->data(0, Qt::UserRole).toString());
@@ -992,10 +1108,9 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_database(new Da
     m_articles->header()->setObjectName(QStringLiteral("articlesHeader")); m_articles->header()->setStretchLastSection(true); m_articles->header()->setSectionsMovable(true); m_articles->header()->setCascadingSectionResizes(false);
     for (int column = 0; column < m_articles->columnCount(); ++column) m_articles->header()->setSectionResizeMode(column, QHeaderView::Interactive);
     m_articles->setColumnWidth(0, 430); m_articles->setColumnWidth(1, 68); m_articles->setColumnWidth(2, 48); m_articles->setColumnWidth(3, 150); m_articles->setColumnWidth(4, 52); m_articles->setColumnWidth(5, 128);
-    m_articleSortColumn = QSettings().value(QStringLiteral("articles/sortColumn"), 5).toInt();
-    m_articleSortOrder = static_cast<Qt::SortOrder>(QSettings().value(QStringLiteral("articles/sortOrder"), static_cast<int>(Qt::DescendingOrder)).toInt());
-    if (m_articleSortColumn < 0 || m_articleSortColumn >= m_articles->columnCount()) m_articleSortColumn = 5;
-    if (m_articleSortOrder != Qt::AscendingOrder && m_articleSortOrder != Qt::DescendingOrder) m_articleSortOrder = Qt::DescendingOrder;
+    m_threadArticles = m_settings.value("reading/threadArticles", true).toBool();
+    m_articles->setRootIsDecorated(m_threadArticles);
+    loadArticleSort();
     m_articles->setItemDelegate(new ThreadTreeDelegate(m_articles));
     m_reader = new LinkPreviewBrowser(statusBar()); m_reader->setOpenExternalLinks(false); m_reader->setOpenLinks(false); m_reader->setLineWrapMode(QTextEdit::WidgetWidth); m_reader->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff); m_reader->setFontFamily(QStringLiteral("Menlo")); m_reader->setFrameShape(QFrame::NoFrame);
     m_reader->setContextMenuPolicy(Qt::CustomContextMenu);
@@ -1037,6 +1152,8 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_database(new Da
         m_headerToggle->setArrowType(expanded ? Qt::UpArrow : Qt::DownArrow);
     });
     articleHeaderLayout->addWidget(m_articleMeta, 1);
+    m_articleFace = articleFaceLabel(articleHeaderLayout);
+    m_articleFace->setContentsMargins(0,0,12,0);
     auto *buttonArea = new QFrame(articleHeader);
     buttonArea->setObjectName(QStringLiteral("headerButtonArea"));
     auto *buttonLayout = new QHBoxLayout(buttonArea);
@@ -1048,6 +1165,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_database(new Da
     articleHeaderRule->setObjectName(QStringLiteral("articleHeaderRule"));
     articleHeaderRule->setFixedHeight(2);
     articleLayout->addWidget(articleHeaderRule);
+    addPgpVerification(m_reader, articleLayout);
     articleLayout->addWidget(m_reader);
     auto *articleListPane = new QWidget;
     auto *listLayout = new QVBoxLayout(articleListPane);
@@ -1077,7 +1195,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_database(new Da
     sidebarDivider->setAutoFillBackground(true);
     sidebarDivider->setFixedWidth(2);
     sidebarLayout->addWidget(sidebarDivider);
-    m_mainSplitter = new QSplitter; m_mainSplitter->addWidget(groupSidebar); m_mainSplitter->addWidget(m_articleSplitter); m_mainSplitter->setStretchFactor(1, 1);
+    m_mainSplitter = new QSplitter; m_mainSplitter->addWidget(groupSidebar); m_readingArea = new QStackedWidget; m_readingArea->addWidget(m_articleSplitter); m_mainSplitter->addWidget(m_readingArea); m_mainSplitter->setStretchFactor(1, 1);
     setCentralWidget(m_mainSplitter);
     // Keep keyboard navigation predictable across platforms: Tab moves from
     // the group list to the article list, then the reader, then back to the
@@ -1090,8 +1208,8 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_database(new Da
     statusBar()->addPermanentWidget(m_articleCounts);
     m_articleCounts->hide();
     m_activity = new QProgressBar; m_activity->setRange(0, 1); m_activity->setValue(0); m_activity->setTextVisible(false); m_activity->setFixedWidth(130); statusBar()->addPermanentWidget(m_activity);
-    createMenus();
-    auto *toolbar = addToolBar(tr("Reading")); toolbar->setMovable(true); toolbar->setFloatable(false); toolbar->setIconSize(QSize(18, 18)); toolbar->setToolButtonStyle(Qt::ToolButtonIconOnly); toolbar->setContentsMargins(2, 1, 2, 1); toolbar->setMinimumHeight(32);
+    [[maybe_unused]] auto *articleMenu = createMenus();
+    auto *toolbar = addToolBar(tr("Reading")); toolbar->setMovable(false); toolbar->setFloatable(false); toolbar->setIconSize(QSize(18, 18)); toolbar->setToolButtonStyle(Qt::ToolButtonIconOnly); toolbar->setContentsMargins(2, 1, 2, 1); toolbar->setMinimumHeight(32);
     toolbar->setObjectName(QStringLiteral("ReadingToolbar"));
     m_profileSwitcher = new ToolbarSwitcher(ToolbarSwitcher::Server, toolbar);
     refreshServerSwitcher();
@@ -1099,7 +1217,6 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_database(new Da
     connect(m_profileSwitcher, &QComboBox::currentIndexChanged, this, [this](int index) {
         switchProfile(m_profileSwitcher->itemData(index).toString());
     });
-    toolbar->addSeparator();
     auto addTool = [toolbar, this](QStyle::StandardPixmap icon, const QString &text, auto slot) {
         auto *action = toolbar->addAction(style()->standardIcon(icon), text, this, slot); action->setToolTip(text); return action;
     };
@@ -1164,6 +1281,40 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_database(new Da
         themeShortcut->setAutoRepeat(false);
         connect(themeShortcut, &QShortcut::activated, this, &MainWindow::chooseTheme);
     }
+    for (QWidget *pane : QList<QWidget *>{m_articles, m_reader}) {
+        auto *watch = new QShortcut(QKeySequence(Qt::Key_W), pane);
+        watch->setContext(Qt::WidgetWithChildrenShortcut);
+        watch->setAutoRepeat(false);
+        watch->setWhatsThis(tr("Watch or stop watching the selected thread."));
+        connect(watch, &QShortcut::activated, this, [this] { toggleWatch(watchSelection(), false); });
+    }
+    for (QWidget *view : QList<QWidget *>{m_articles,m_reader}) {
+        auto *shortcut = new QShortcut(QKeySequence(Qt::Key_J),view);
+        shortcut->setContext(Qt::WidgetWithChildrenShortcut);
+        shortcut->setWhatsThis(tr("Open the next unread thread."));
+        connect(shortcut,&QShortcut::activated,this,[this] {
+            auto *current = m_articles->currentItem();
+            while (current && current->parent()) current = current->parent();
+            const int start = m_articles->indexOfTopLevelItem(current);
+            const int count = m_articles->topLevelItemCount();
+            for (int offset=1; offset<=count; ++offset) {
+                auto *root = m_articles->topLevelItem((start+offset)%count);
+                if (root == current || root->isHidden()) continue;
+                for (QTreeWidgetItemIterator it(root); *it; ++it) {
+                    auto *item = *it;
+                    if (item != root && !item->parent()) break;
+                    const int index = item->data(0,Qt::UserRole).toInt();
+                    if (!item->isHidden() && index>=0 && index<m_currentHeaders.size() && !m_currentHeaders[index].read) {
+                        m_articles->setCurrentItem(item);
+                        m_articles->scrollToItem(item);
+                        selectArticle(item,0);
+                        return;
+                    }
+                }
+            }
+            setStatus(tr("No other unread threads."));
+        });
+    }
     auto *getShortcut = new QShortcut(QKeySequence(QStringLiteral("g")), this);
     getShortcut->setWhatsThis(tr("Get new headers for the selected group.")); getShortcut->setContext(Qt::WidgetWithChildrenShortcut); connect(getShortcut, &QShortcut::activated, this, [this] { if (qobject_cast<QLineEdit *>(qApp->focusWidget()) || qobject_cast<QTextEdit *>(qApp->focusWidget())) return; getNewSelectedGroupHeaders(); });
     auto *catchUpShortcut = new QShortcut(QKeySequence(QStringLiteral("c")), this);
@@ -1187,6 +1338,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_database(new Da
     });
     auto *pageUpShortcut = new QShortcut(QKeySequence(QStringLiteral("b")), this);
     pageUpShortcut->setWhatsThis(tr("Page up in the article.")); pageUpShortcut->setContext(Qt::WidgetWithChildrenShortcut); pageUpShortcut->setAutoRepeat(false); connect(pageUpShortcut, &QShortcut::activated, this, [this] { if (qobject_cast<QLineEdit *>(qApp->focusWidget()) || qobject_cast<QTextEdit *>(qApp->focusWidget())) return; pageArticleUp(); });
+    updateReaderShortcuts();
     const auto openCurrentArticle = [this, openFolder] {
         if (m_savedFolders->hasFocus()) { openFolder(m_savedFolders->currentItem()); return; }
         if (qobject_cast<QLineEdit *>(qApp->focusWidget()) || qobject_cast<QTextEdit *>(qApp->focusWidget())) return;
@@ -1212,34 +1364,23 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_database(new Da
         selectArticle(item, 2);
     });
     connect(m_articles, &QTreeWidget::itemExpanded, this, [this](QTreeWidgetItem *item) {
-        if (!item) return;
-        if (m_expandingThread) return;
-        m_expandingThread = true;
-        qCInfo(scoutUiLog) << "Thread expansion requested" << item->text(0)
-                           << "children" << item->childCount()
-                           << "root" << !item->parent();
-        if (!item->parent()) {
-            const int row = item->data(0, Qt::UserRole).toInt();
-            if (row >= 0 && row < m_currentHeaders.size()) QSettings().setValue(QStringLiteral("threads.v7/%1/%2").arg(m_currentGroup, m_currentHeaders.at(row).messageId), true);
-        }
-        {
-            QSignalBlocker blocker(m_articles);
-            // Pan expands the complete descendant branch when a row is
-            // opened. Do the same even if a platform style emits expansion
-            // for a nested item; the visible indicator remains root-only.
-            expandThreadFully(item);
-        }
-        updateThreadMarker(item);
-        for (int i = 0; i < item->childCount(); ++i) updateThreadMarker(item->child(i));
-        m_expandingThread = false;
+        changeBranch(item, true);
     });
     connect(m_articles, &QTreeWidget::itemCollapsed, this, [this](QTreeWidgetItem *item) {
-        if (!item->parent()) {
-            const int row = item->data(0, Qt::UserRole).toInt();
-            if (row >= 0 && row < m_currentHeaders.size()) QSettings().setValue(QStringLiteral("threads.v7/%1/%2").arg(m_currentGroup, m_currentHeaders.at(row).messageId), false);
-        }
-        updateThreadMarker(item);
+        changeBranch(item, false);
     });
+    connect(m_client,&NntpClient::directoryCounts,this,[this](const QHash<QString,qint64> &counts) {
+        m_directoryCounts = counts;
+        QStringList cache;
+        cache.reserve(counts.size());
+        for (auto it=counts.cbegin(); it!=counts.cend(); ++it)
+            cache << it.key() + QLatin1Char(' ') + QString::number(it.value());
+        m_database->saveDirectoryCache(serverSettingKey("directoryCounts"),cache);
+        QSignalBlocker block(m_groups);
+        for (auto it=m_groupRows.cbegin(); it!=m_groupRows.cend(); ++it)
+            paintServerCount(it.value(),it.key());
+    });
+    connect(m_client,&NntpClient::groupCount,this,&MainWindow::updateServerCount);
     connect(m_client, &NntpClient::groupsReceived, this, &MainWindow::handleGroups);
     connect(m_client, &NntpClient::dateSampleReceived, this, [this](const QString &group, const QVector<ArticleHeader> &rows) { receiveHeaders(group, rows, true); });
     connect(m_client, &NntpClient::headersReceived, this, &MainWindow::handleHeaders);
@@ -1248,14 +1389,27 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_database(new Da
         if (group == m_currentGroup) { m_lastServerLow = low; m_lastServerHigh = high; }
 
     });
-    connect(m_client, &NntpClient::postFailed, this, [this](const QString &reason) {
+    connect(m_client, &NntpClient::statusMessage, this, &MainWindow::setStatus);
+    connect(m_client, &NntpClient::postFailed, this, [this](const QString &reason,bool uncertain) {
+        const bool recorded = !m_postHistoryId || m_database->updatePost(m_postHistoryId,uncertain ? "unknown" : "failed",reason);
+        m_postHistoryId = 0;
+        emit postingHistoryChanged();
+        if (!m_pendingDraftPrefix.isEmpty()) {
+            m_settings.setValue(m_pendingDraftPrefix+"checkDelivery",uncertain);
+            m_settings.sync();
+        }
         m_uploadFile.close();
         m_pendingDraftPrefix.clear();
-        setStatus(tr("Post unconfirmed. Draft saved. %1").arg(reason));
+        setStatus((uncertain ? tr("Delivery unknown. Check Outbox and Sent before retrying. ") : tr("Post failed. Draft kept. "))
+                  + reason + (recorded ? QString() : tr(" Could not update the posting history.")));
         m_activity->setRange(0, 1); m_activity->setValue(0);
     });
-    connect(m_client, &NntpClient::postSucceeded, this, [this] {
+    connect(m_client, &NntpClient::postSucceeded, this, [this](const QString &serverId) {
+        const bool recorded = !m_postHistoryId || m_database->updatePost(m_postHistoryId,"accepted",{},serverId);
+        m_postHistoryId = 0;
+        emit postingHistoryChanged();
         if (m_uploadFile.isOpen()) {
+            m_settings.remove(m_pendingDraftPrefix + "checkDelivery");
             m_settings.setValue(m_pendingDraftPrefix + "confirmedParts", m_uploadPart);
             m_settings.sync();
             if (m_uploadPart < m_uploadTotal) {
@@ -1271,18 +1425,21 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_database(new Da
             settings.sync();
             m_pendingDraftPrefix.clear();
         }
-        setStatus(tr("Sent — accepted by the server.")); m_activity->setRange(0, 1); m_activity->setValue(1);
+        setStatus(recorded ? tr("Sent — accepted by the server. See Outbox and Sent.") : tr("Accepted by the server. Could not update the posting history.")); m_activity->setRange(0, 1); m_activity->setValue(1);
     });
     connect(m_client, &NntpClient::connected, this, &MainWindow::handleConnected);
     connect(m_client, &NntpClient::errorOccurred, this, &MainWindow::showError);
     m_tasks = new QTableWidget; m_tasks->setColumnCount(3); m_tasks->setHorizontalHeaderLabels({tr("Task"), tr("State"), tr("Details")}); m_tasks->horizontalHeader()->setStretchLastSection(true); m_tasks->setEditTriggers(QAbstractItemView::NoEditTriggers);
     auto *dock = new QDockWidget(tr("Task Manager"), this); dock->setObjectName(QStringLiteral("TaskManagerDock")); dock->setWidget(m_tasks); addDockWidget(Qt::BottomDockWidgetArea, dock); dock->hide();
+    m_plugins = new PluginHost(this, articleMenu);
     m_groups->setContextMenuPolicy(Qt::ActionsContextMenu);
     m_groups->addAction(tr("Subscribe to Selected Group"), this, &MainWindow::subscribeSelectedGroup);
     m_groups->addAction(tr("Unsubscribe from Selected Group"), this, &MainWindow::unsubscribeSelectedGroup);
     auto *groupSeparator = m_groups->addAction(QString()); groupSeparator->setSeparator(true);
+    m_groups->addAction(tr("Make Unread Articles Available Offline"), this, [this] {
+        if (auto *item = m_groups->currentItem()) prepareOffline(item->data(0, Qt::UserRole).toString());
+    });
     m_groups->addAction(tr("Mark Group Read"), this, &MainWindow::markGroupRead);
-    m_groups->addAction(tr("Catch Up Group"), this, &MainWindow::catchUpGroup);
     m_groups->addAction(tr("Sample Recent Headers…"), this, &MainWindow::sampleRecentHeaders);
     m_groups->addAction(tr("Open Group in New Tab"), this, [this] {
         auto *item = m_groups->currentItem();
@@ -1308,8 +1465,27 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_database(new Da
         if (row < 0 || row >= m_currentHeaders.size()) return;
         const auto header = m_currentHeaders.at(row);
         QMenu menu(this);
+        m_plugins->addCommands(&menu);
+        if (m_rememberBranches) {
+            const QPersistentModelIndex index = m_articles->indexFromItem(item);
+            menu.addAction(tr("Expand Whole Thread"), this, [this, index] {
+                if (index.isValid()) changeBranch(m_articles->itemFromIndex(index), true, true);
+            });
+        }
         const QString sourceGroup = m_displayedGroup;
+        if (header.number > 0) menu.addAction(tr("Make Thread Available Offline"), this,
+            [this, sourceGroup, header] { prepareOffline(sourceGroup, header.number); });
         const QString scope = serverScopeId();
+        const auto watches = m_settings.value("reading/watchedThreads").toMap();
+        const auto refs = extractMessageIds(header.references);
+        const auto root = refs.value(0, header.messageId);
+        if (isValidMessageId(header.messageId)) {
+            menu.addAction(watches.contains(root) ? tr("Stop Watching Thread") : tr("Watch Thread"),
+                           this, [this, header] { toggleWatch(header, false); });
+            if (root != header.messageId)
+                menu.addAction(watches.contains(header.messageId) ? tr("Stop Watching Branch") : tr("Watch This Branch"),
+                               this, [this, header] { toggleWatch(header, true); });
+        }
         menu.addAction(tr("Open Article in New Tab"), this, [this, header, sourceGroup] {
             int index = m_readerTabs->addTab(sourceGroup);
             m_readerTabs->setTabData(index, QVariantMap{{"group", sourceGroup}, {"source", sourceGroup},
@@ -1447,8 +1623,8 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_database(new Da
     connect(columnHeader, &QHeaderView::sortIndicatorChanged, this, [this](int column, Qt::SortOrder order) {
         m_articleSortColumn = column;
         m_articleSortOrder = order;
-        m_settings.setValue(QStringLiteral("articles/sortColumn"), column);
-        m_settings.setValue(QStringLiteral("articles/sortOrder"), static_cast<int>(order));
+        m_settings.setValue(articleSortPrefix() + "sortColumn", column);
+        m_settings.setValue(articleSortPrefix() + "sortOrder", static_cast<int>(order));
         setStatus(tr("Sorted by %1 (%2).").arg(m_articles->headerItem()->text(column),
                   order == Qt::AscendingOrder ? tr("ascending") : tr("descending")));
     });
@@ -1481,6 +1657,13 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_database(new Da
     {
         QSignalBlocker block(m_groupView);
         m_groupView->setCurrentIndex(saved.value("reading/groupView", 0).toInt());
+        restoreColumn();
+    }
+    m_countPrefix = serverSettingKey("reportedCounts/");
+    m_directoryCounts.clear();
+    for (const auto &line : directoryCache(serverSettingKey("directoryCounts"))) {
+        const auto sep = line.lastIndexOf(' ');
+        if (sep > 0) m_directoryCounts.insert(line.left(sep),line.mid(sep+1).toLongLong());
     }
     m_allGroups = directoryCache(serverSettingKey("groupDirectory"));
     if (m_allGroups.isEmpty()) {
@@ -1558,6 +1741,11 @@ void MainWindow::activateReaderTab(int index)
     captureReaderTab();
     m_activeReaderTab = index;
     const auto tab = m_readerTabs->tabData(index).toMap();
+    if (tab.contains("openWatched")) {
+        auto saved = tab;
+        saved.remove("openWatched");
+        m_readerTabs->setTabData(index, saved);
+    }
     const auto visit = ++m_tabVisit;
     ++m_articleRenderGeneration;
     m_pendingArticleRow = -1;
@@ -1643,7 +1831,7 @@ void MainWindow::renderCachedTabList(const QVariantMap &tab)
     }
     auto eligible = eligibleHeaders(m_currentGroup, rows);
     const auto ruleVisibleCount = eligible.size();
-    if (m_viewFilter->currentIndex() == 1)
+    if (!m_rememberBranches && m_viewFilter->currentIndex() == 1)
         eligible.removeIf([](const ArticleHeader &header) { return header.read; });
     const auto selected = tab.value("selected").toString();
     const auto expanded = tab.value("expanded").toStringList();
@@ -1656,16 +1844,38 @@ void MainWindow::renderCachedTabList(const QVariantMap &tab)
         for (QTreeWidgetItemIterator it(m_articles); *it; ++it) {
             auto *item = *it;
             const auto id = m_currentHeaders.value(item->data(0, Qt::UserRole).toInt()).messageId;
-            if (expandedIds.contains(id)) { item->setExpanded(true); updateThreadMarker(item); }
-            if (!selected.isEmpty() && id == selected) m_articles->setCurrentItem(item);
+            if (!m_rememberBranches && expandedIds.contains(id)) { item->setExpanded(true); updateThreadMarker(item); }
+            if (!selected.isEmpty() && id == selected) {
+                if (m_rememberBranches) revealArticleRow(item);
+                m_articles->setCurrentItem(item);
+            }
         }
         m_articles->verticalScrollBar()->setValue(tab.value("listScroll").toInt());
         setStatus(tr("Reading %1").arg(m_currentGroup));
+        if (tab.value("openWatched").toBool()) {
+            auto *item = m_articles->currentItem();
+            if (!item || m_currentHeaders.value(item->data(0, Qt::UserRole).toInt()).messageId != selected) {
+                setStatus(tr("This watched article is hidden by the current rules or is no longer cached."));
+                return;
+            }
+            for (auto *parent = item->parent(); parent; parent = parent->parent()) parent->setExpanded(true);
+            m_articles->scrollToItem(item);
+            const auto &header = m_currentHeaders.at(item->data(0, Qt::UserRole).toInt());
+            Article cached;
+            if (!m_client->isConnected() && !m_client->isConnecting() &&
+                !m_database->cachedBody(databaseGroup(m_currentGroup), header, &cached)) {
+                SettingsDialog connection(this);
+                if (connection.host().isEmpty()) { setStatus(tr("Configure the source server to retrieve this article.")); return; }
+                startConnection(connection);
+            }
+            selectArticle(item, 0);
+        }
     }, {rows.size() - ruleVisibleCount, ruleVisibleCount - eligible.size()});
 }
 
 void MainWindow::addReaderTab()
 {
+    closeFolderReader();
     const int index = m_readerTabs->addTab(tr("New tab"));
     m_readerTabs->setCurrentIndex(index);
 }
@@ -1726,8 +1936,8 @@ void MainWindow::saveWindowPreferences()
     settings.setValue(QStringLiteral("window/geometry"), saveGeometry());
     settings.setValue(QStringLiteral("window/state"), saveState());
     settings.setValue(QStringLiteral("articles/headerState"), m_articles->header()->saveState());
-    settings.setValue(QStringLiteral("articles/sortColumn"), m_articleSortColumn);
-    settings.setValue(QStringLiteral("articles/sortOrder"), static_cast<int>(m_articleSortOrder));
+    settings.setValue(articleSortPrefix() + "sortColumn", m_articleSortColumn);
+    settings.setValue(articleSortPrefix() + "sortOrder", static_cast<int>(m_articleSortOrder));
     settings.setValue(QStringLiteral("layout/mainSplitter"), m_mainSplitter->saveState());
     settings.setValue(QStringLiteral("layout/articleSplitter.v2"), m_articleSplitter->saveState());
     settings.setValue(QStringLiteral("reading/filter"), m_filter->text());
@@ -1813,10 +2023,15 @@ void MainWindow::transferWorkspace(bool restoring)
     } else setStatus(tr("Settings and library exported to %1.").arg(QFileInfo(path).fileName()));
 }
 
-void MainWindow::createMenus()
+QMenu *MainWindow::createMenus()
 {
     auto *server = menuBar()->addMenu(tr("Server"));
     server->addAction(tr("Connect"), this, &MainWindow::connectServer, QKeySequence("Ctrl+K"));
+    auto *preferences = new QAction(tr("Settings…"), server);
+    preferences->setMenuRole(QAction::PreferencesRole);
+    preferences->setShortcut(QKeySequence(QStringLiteral("Ctrl+,")));
+    connect(preferences, &QAction::triggered, this, &MainWindow::configureServer);
+    server->addAction(preferences);
     server->addAction(tr("Configure…"), this, &MainWindow::configureServer);
     server->addAction(tr("Refresh Subscribed Headers"), this, &MainWindow::refreshSubscribedHeaders);
     server->addAction(tr("Get New Headers"), this, &MainWindow::getNewSelectedGroupHeaders);
@@ -1839,7 +2054,10 @@ void MainWindow::createMenus()
         m_readerTabs->setCurrentIndex((m_activeReaderTab + 1) % m_readerTabs->count());
     }, QKeySequence::NextChild);
     m_dateFilterAction = view->addAction(tr("Filter by Posting Date…"), this, &MainWindow::editDateFilter);
-    view->addAction(tr("Zoom Article"), [this] { m_articles->setVisible(!m_articles->isVisible()); }); view->addAction(tr("Task Manager"), this, &MainWindow::showTasks); view->addAction(tr("Customize Theme…"), this, &MainWindow::customizeTheme); view->addAction(tr("Scoring Rules…"), this, &MainWindow::configureScoring);
+    view->addAction(tr("Zoom Article"), [this] {
+        auto *list = m_folderPage ? m_folderPage->findChild<QTreeWidget *>("articlesView") : m_articles;
+        if (list) list->setVisible(list->isHidden());
+    }); view->addAction(tr("Task Manager"), this, &MainWindow::showTasks); view->addAction(tr("Customize Theme…"), this, &MainWindow::customizeTheme); view->addAction(tr("Scoring Rules…"), this, &MainWindow::configureScoring);
     auto *switchTheme = view->addAction(tr("Switch Theme…") + QStringLiteral("\tT"), this, &MainWindow::chooseTheme);
     switchTheme->setObjectName(QStringLiteral("switchThemeAction"));
     auto *darkMode = view->addAction(tr("Dark Mode"));
@@ -1848,13 +2066,24 @@ void MainWindow::createMenus()
     darkMode->setAutoRepeat(false);
     darkMode->setChecked(QSettings().value(QStringLiteral("appearance/darkMode"), false).toBool());
     connect(darkMode, &QAction::toggled, this, &MainWindow::applyTheme);
-    auto *article = menuBar()->addMenu(tr("Article")); article->addAction(tr("Fetch/Refresh Selected Body"), this, &MainWindow::fetchSelectedArticle); article->addAction(tr("Save Decoded Binary…"), this, &MainWindow::saveDecodedAttachment); article->addAction(tr("Reply by Email"), this, &MainWindow::replyByEmail); article->addAction(jumpToMessageIdAction); auto *headersAction = article->addAction(tr("Show All Headers")); headersAction->setCheckable(true); connect(m_headerToggle, &QToolButton::toggled, headersAction, &QAction::setChecked); connect(headersAction, &QAction::triggered, this, [this](bool checked) { if (m_showAllHeaders != checked) toggleAllHeaders(); }); article->addAction(tr("Mark Read"), [this] { if (auto *item = m_articles->currentItem()) markArticleRead(item->data(0, Qt::UserRole).toInt()); });
-    auto *post = menuBar()->addMenu(tr("Post")); post->addAction(tr("New Post…"), this, &MainWindow::newPost); post->addAction(tr("Follow Up to Newsgroup"), this, &MainWindow::followUpToGroup); post->addAction(tr("Reply by Email"), this, &MainWindow::replyByEmail);
+    auto *article = menuBar()->addMenu(tr("Article")); article->setObjectName("articleCommands"); article->addAction(tr("Fetch/Refresh Selected Body"), this, &MainWindow::fetchSelectedArticle); article->addAction(tr("Save Decoded Binary…"), this, &MainWindow::saveDecodedAttachment); article->addAction(tr("Reply by Email"), this, &MainWindow::replyByEmail); article->addAction(jumpToMessageIdAction); auto *headersAction = article->addAction(tr("Show All Headers")); headersAction->setCheckable(true); connect(m_headerToggle, &QToolButton::toggled, headersAction, &QAction::setChecked); connect(headersAction, &QAction::triggered, this, [this](bool checked) { if (m_showAllHeaders != checked) toggleAllHeaders(); }); article->addAction(tr("Mark Read"), [this] { if (auto *item = m_articles->currentItem()) markArticleRead(item->data(0, Qt::UserRole).toInt()); });
+    auto *watchAction = article->addAction(tr("Watch Thread"), this, [this] { toggleWatch(watchSelection(), false); });
+    connect(article, &QMenu::aboutToShow, this, [this, watchAction] {
+        const auto header = watchSelection();
+        const auto root = extractMessageIds(header.references).value(0, header.messageId);
+        watchAction->setEnabled(isValidMessageId(header.messageId));
+        watchAction->setText(m_settings.value("reading/watchedThreads").toMap().contains(root)
+                             ? tr("Stop Watching Thread") : tr("Watch Thread"));
+    });
+    auto *history = view->addAction(tr("Outbox and Sent…"),this,&MainWindow::showPostingHistory);
+    view->addAction(tr("Watched Threads…"), this, &MainWindow::showWatchedThreads);
+    auto *post = menuBar()->addMenu(tr("Post")); post->setObjectName("postCommands"); post->addAction(history); post->addAction(tr("New Post…"), this, &MainWindow::newPost); post->addAction(tr("Follow Up to Newsgroup"), this, &MainWindow::followUpToGroup); post->addAction(tr("Reply by Email"), this, &MainWindow::replyByEmail);
     m_saveOpenedAction = article->addAction(tr("Save Open Article to Folder…"), this, &MainWindow::saveOpenedArticle);
     m_saveOpenedAction->setEnabled(false);
     auto *help = menuBar()->addMenu(tr("Help")); help->addAction(tr("Scout Help Center…"), this, [this] { showHelpCenter(); }); help->addAction(tr("Keyboard Shortcuts…"), this, [this] { showHelpCenter(true); }); help->addAction(tr("Open Log Folder"), this, &MainWindow::openLogFolder); help->addAction(tr("About Scout"), this, [this] {
         QMessageBox::about(this, tr("About Scout"), tr("<h3>Scout Newsreader</h3><p>Version %1</p><p>A modern, portable Usenet reader inspired by Forté Agent and Pan.</p>").arg(QCoreApplication::applicationVersion()));
     });
+    return article;
 }
 
 void MainWindow::refreshServerSwitcher()
@@ -1866,13 +2095,67 @@ void MainWindow::refreshServerSwitcher()
     m_profileSwitcher->setCurrentIndex(m_profileSwitcher->findData(m_settings.value("activeProfile", "Default")));
 }
 
+QString MainWindow::articleSortPrefix() const
+{
+    return m_threadArticles ? QStringLiteral("articles/") : QStringLiteral("articles/flat/");
+}
+
+void MainWindow::loadArticleSort()
+{
+    m_articleSortColumn = QSettings().value(articleSortPrefix() + "sortColumn", 5).toInt();
+    m_articleSortOrder = static_cast<Qt::SortOrder>(QSettings().value(articleSortPrefix() + "sortOrder", static_cast<int>(Qt::DescendingOrder)).toInt());
+    if (m_articleSortColumn < 0 || m_articleSortColumn >= m_articles->columnCount()) m_articleSortColumn = 5;
+    if (m_articleSortOrder != Qt::AscendingOrder && m_articleSortOrder != Qt::DescendingOrder) m_articleSortOrder = Qt::DescendingOrder;
+}
+
+void MainWindow::updateReaderShortcuts()
+{
+    const bool threaded = m_settings.value("reading/threadArticles", true).toBool();
+    if (threaded != m_threadArticles) {
+        m_threadArticles = threaded;
+        m_articles->setRootIsDecorated(threaded);
+        loadArticleSort();
+        m_articles->sortItems(m_articleSortColumn, m_articleSortOrder);
+        if (!m_currentGroup.isEmpty() && m_currentGroup == m_displayedGroup &&
+            m_articleRenderGeneration == m_filterRenderGeneration) {
+            auto hidden = m_listHidden;
+            if (m_filterFrom.isValid()) hidden.filters -= m_unfilteredHeaders.size() - m_currentHeaders.size();
+            renderHeaderList(m_currentGroup, m_unfilteredHeaders, [](bool) {}, hidden);
+        }
+    }
+    const bool remember = threaded && m_settings.value("reading/rememberBranches", false).toBool();
+    if (remember != m_rememberBranches) {
+        m_rememberBranches = remember;
+        m_articles->setProperty("rememberBranches", remember);
+        restoreBranches();
+        applyFilter();
+    }
+    const bool enabled = m_settings.value("reading/letterShortcuts",true).toBool();
+    for (const auto id : {"articleCommands","postCommands"})
+        if (auto *menu = findChild<QMenu *>(id)) menu->menuAction()->setEnabled(!m_folderPage);
+    for (const auto id : {"compose","refetch","reply","post"})
+        if (auto *action = m_themeIconActions.value(id)) action->setEnabled(!m_folderPage);
+    if (auto *toolbar = findChild<QToolBar *>("ArticleFilterToolbar")) toolbar->setEnabled(!m_folderPage);
+    for (auto *shortcut : findChildren<QShortcut *>()) {
+        const auto key = shortcut->key();
+        if (key.count()==1 && key[0].keyboardModifiers()==Qt::NoModifier &&
+            key[0].key()>=Qt::Key_A && key[0].key()<=Qt::Key_Z)
+            shortcut->setEnabled(enabled && !m_folderPage);
+    }
+}
+
 void MainWindow::configureServer()
 {
     const auto previousScope = serverScopeId();
     SettingsDialog dialog(this);
+    connect(&dialog, &SettingsDialog::managePluginsRequested, &dialog, [this,&dialog] { m_plugins->manage(&dialog); });
     if (dialog.exec() == QDialog::Accepted) {
+        updateReaderShortcuts();
         refreshServerSwitcher();
         if (previousScope != serverScopeId()) { saveReaderSession(); activateServerWorkspace(); }
+        else if (m_appliedTheme != ScoutThemes::current(m_settings))
+            applyTheme(m_settings.value("appearance/darkMode", false).toBool());
+        renderArticle();
         setStatus(tr("Settings saved"));
     }
 }
@@ -1881,13 +2164,13 @@ void MainWindow::connectServer()
 {
     SettingsDialog dialog(this);
     if (dialog.host().isEmpty()) { configureServer(); return; }
-    startConnection(dialog);
+    startConnection(dialog, m_allGroups.isEmpty());
 }
 
 void MainWindow::connectOnStartup()
 {
     SettingsDialog dialog(this);
-    if (dialog.connectOnStartup() && !dialog.host().isEmpty()) startConnection(dialog);
+    if (dialog.connectOnStartup() && !dialog.host().isEmpty()) startConnection(dialog, m_allGroups.isEmpty());
 }
 
 void MainWindow::switchProfile(const QString &profile)
@@ -1900,6 +2183,7 @@ void MainWindow::switchProfile(const QString &profile)
 
 void MainWindow::activateServerWorkspace()
 {
+    closeFolderReader();
     cancelSubscriptionWorkers();
     m_client->disconnectFromServer();
     ++m_articleRenderGeneration;
@@ -1926,15 +2210,23 @@ void MainWindow::activateServerWorkspace()
     m_articles->clear();
     m_listHidden = {};
     m_articleCounts->hide();
+    m_countPrefix = serverSettingKey("reportedCounts/");
+    m_directoryCounts.clear();
+    for (const auto &line : directoryCache(serverSettingKey("directoryCounts"))) {
+        const auto sep = line.lastIndexOf(' ');
+        if (sep > 0) m_directoryCounts.insert(line.left(sep),line.mid(sep+1).toLongLong());
+    }
     m_allGroups = directoryCache(serverSettingKey("groupDirectory"));
+    if (m_appliedTheme != ScoutThemes::current(m_settings))
+        applyTheme(m_settings.value("appearance/darkMode", false).toBool());
     pruneSubscriptionsToDirectory();
     filterGroups(m_groupSearch->text());
     loadReaderSession();
     SettingsDialog dialog(this);
-    if (!dialog.host().isEmpty()) { setStatus(tr("Switching to %1…").arg(m_profileSwitcher->currentText())); startConnection(dialog); }
+    if (!dialog.host().isEmpty()) { setStatus(tr("Switching to %1…").arg(m_profileSwitcher->currentText())); startConnection(dialog, m_allGroups.isEmpty()); }
 }
 
-void MainWindow::startConnection(const SettingsDialog &dialog)
+void MainWindow::startConnection(const SettingsDialog &dialog, bool requestDirectory)
 {
     if (dialog.proxyType() != QStringLiteral("none") && dialog.proxyHost().isEmpty()) { QMessageBox::warning(this, tr("Proxy Configuration"), tr("Choose a proxy host or select No proxy.")); return; }
     const QString proxyLabel = dialog.proxyType() == QStringLiteral("none") ? tr("direct") : QStringLiteral("%1 %2:%3").arg(dialog.proxyType().toUpper(), dialog.proxyHost()).arg(dialog.proxyPort());
@@ -1945,6 +2237,7 @@ void MainWindow::startConnection(const SettingsDialog &dialog)
     if (dialog.proxyType() == QStringLiteral("socks5")) proxyType = QNetworkProxy::Socks5Proxy;
     else if (dialog.proxyType() == QStringLiteral("http")) proxyType = QNetworkProxy::HttpProxy;
     m_client->connectToServer(dialog.host(), dialog.port(), dialog.username(), dialog.password(), dialog.tls(), proxyType, dialog.proxyHost(), dialog.proxyPort());
+    if (requestDirectory) m_client->listGroups();
 }
 
 void MainWindow::openLogFolder()
@@ -1954,10 +2247,23 @@ void MainWindow::openLogFolder()
     if (!QDesktopServices::openUrl(QUrl::fromLocalFile(logDir))) setStatus(tr("Log folder: %1").arg(logDir));
 }
 
-void MainWindow::listGroups() { m_refreshingSubscriptions = false; m_headerRefreshQueue.clear(); m_activity->setRange(0, 0); setStatus(tr("Retrieving newsgroups…")); m_client->listGroups(); }
+void MainWindow::listGroups()
+{
+    if (!m_client->connectionFactory()) {
+        SettingsDialog dialog(this);
+        if (dialog.host().isEmpty()) { configureServer(); return; }
+        startConnection(dialog, true);
+    } else {
+        m_client->listGroups();
+    }
+    m_activity->setRange(0, 0);
+    setStatus(tr("Retrieving newsgroups…"));
+}
 
 MainWindow::~MainWindow()
 {
+    delete m_plugins;
+    m_plugins = nullptr;
     m_client->disconnect(this);
     m_client->disconnectFromServer();
     cancelSubscriptionWorkers();
@@ -1990,7 +2296,6 @@ QStringList MainWindow::subscribedGroups() const
 void MainWindow::handleConnected()
 {
     refreshSubscribedHeaders();
-    m_client->listGroups();
 }
 
 void MainWindow::refreshSubscribedHeaders()
@@ -1999,7 +2304,12 @@ void MainWindow::refreshSubscribedHeaders()
     const auto groups = subscribedGroups();
     if (groups.isEmpty()) { setStatus(tr("No subscribed groups to refresh.")); return; }
     const auto connector = m_client->connectionFactory();
-    if (!connector) { connectServer(); return; }
+    if (!connector) {
+        SettingsDialog dialog(this);
+        if (dialog.host().isEmpty()) configureServer();
+        else startConnection(dialog);
+        return;
+    }
     m_activity->setRange(0, groups.size());
     m_activity->setValue(0);
     setStatus(tr("Refreshing headers for %1 subscribed groups…").arg(groups.size()));
@@ -2018,12 +2328,16 @@ void MainWindow::refreshSubscribedHeaders()
         for (qsizetype i = lane; i < groups.size(); i += m_pendingLanes)
             worker->groups.append({groups.at(i), settings.value(waterPrefix + groups.at(i)).toLongLong()});
         m_subscriptionWorkers.append(worker);
+        connect(worker,&SubscriptionWorker::groupCount,this,[this,generation](const QString &group,qint64 count) {
+            if (generation == m_subscriptionGeneration) updateServerCount(group,count);
+        });
         connect(worker, &SubscriptionWorker::cached, this, [this, generation, waterPrefix](const QString &group, qint64 high, bool changed) {
             if (generation != m_subscriptionGeneration) return;
             QSettings settings;
             const QString key = waterPrefix + group;
             if (high > settings.value(key).toLongLong()) settings.setValue(key, high);
             refreshGroupRow(group);
+            if (changed) emit watchedHeadersChanged();
             if (changed && group == m_currentGroup && m_activeReaderTab >= 0 && !m_recentSampleOnly &&
                 !m_readerTabs->tabData(m_activeReaderTab).toMap().contains("sample")) {
                 captureReaderTab();
@@ -2274,10 +2588,40 @@ void MainWindow::updateGroupSubscriptionUi(QTreeWidgetItem *item)
         m_countRequests.remove(group);
         item->setText(1, unread > 0 ? QString::number(unread) : QString());
     }
+    paintServerCount(item,group);
     item->setTextAlignment(1, Qt::AlignRight | Qt::AlignVCenter);
     item->setForeground(0, m_groupTextBrush);
     item->setForeground(1, m_groupCountBrush);
     auto groupFont = item->font(0); groupFont.setBold(subscribed); item->setFont(0, groupFont);
+}
+
+void MainWindow::paintServerCount(QTreeWidgetItem *row, const QString &group)
+{
+    const auto reported = m_settings.value(m_countPrefix+group);
+    QString value, tooltip;
+    if (reported.isValid()) {
+        value = reported.toString();
+        tooltip = tr("Server count: %1 articles (last reported)").arg(value);
+    } else if (m_directoryCounts.contains(group)) {
+        const auto estimate = m_directoryCounts.value(group);
+        value = QStringLiteral("~%1").arg(estimate);
+        tooltip = tr("Server estimate: %1 articles (directory range)").arg(estimate);
+    } else {
+        tooltip = tr("Server count unavailable");
+    }
+    row->setText(2,value);
+    row->setTextAlignment(2,Qt::AlignRight | Qt::AlignVCenter);
+    row->setForeground(2,m_serverCountBrush);
+    for (int column=0; column<3; ++column) row->setToolTip(column,tooltip);
+}
+
+void MainWindow::updateServerCount(const QString &group, qint64 count)
+{
+    m_settings.setValue(m_countPrefix + group,count);
+    if (auto *row = m_groupRows.value(group)) {
+        QSignalBlocker block(m_groups);
+        paintServerCount(row,group);
+    }
 }
 
 void MainWindow::refreshGroupRow(const QString &group)
@@ -2287,6 +2631,7 @@ void MainWindow::refreshGroupRow(const QString &group)
 
 void MainWindow::selectGroup(QTreeWidgetItem *item, int)
 {
+    closeFolderReader();
     ++m_articleRenderGeneration;
     m_pendingArticleRow = -1;
     m_refreshingSubscriptions = false;
@@ -2369,6 +2714,7 @@ void MainWindow::receiveHeaders(const QString &group, const QVector<ArticleHeade
 
 void MainWindow::applyHeaders(const QString &group, const QVector<ArticleHeader> &headers, bool alreadyCached, bool cacheOnly, bool dateSample)
 {
+    if (!headers.isEmpty()) emit watchedHeadersChanged();
     const bool displayGroup = m_userSelectedGroup && group == m_currentGroup;
     QSettings settings;
     const auto recentPromptKey = serverSettingKey(QStringLiteral("promptRecent/%1").arg(group));
@@ -2449,7 +2795,7 @@ void MainWindow::applyHeaders(const QString &group, const QVector<ArticleHeader>
     m_recentSampleOnly = false;
     if (displayGroup && !headers.isEmpty()) settings.setValue(recentPromptKey, false);
     refreshGroupRow(group);
-    const QVector<ArticleHeader> displayedHeaders = (displayGroup && m_viewFilter && m_viewFilter->currentIndex() == 1)
+    const QVector<ArticleHeader> displayedHeaders = (!m_rememberBranches && displayGroup && m_viewFilter && m_viewFilter->currentIndex() == 1)
         ? [&] { QVector<ArticleHeader> unread; for (const auto &article : merged) if (!article.read) unread.append(article); return unread; }()
         : merged;
     renderHeaderList(group, displayedHeaders, [=, this, receivedCount = headers.size()](bool canceled) {
@@ -2510,7 +2856,14 @@ void MainWindow::renderHeaderList(const QString &group, const QVector<ArticleHea
             return !day.isValid() || day < from || day > through;
         });
     }
-    const auto tree = buildThreadTree(displayedHeaders);
+    const bool threaded = m_threadArticles;
+    QVector<ThreadNode> tree;
+    if (threaded) {
+        tree = buildThreadTree(displayedHeaders);
+    } else {
+        tree.reserve(displayedHeaders.size());
+        for (const auto &article : displayedHeaders) tree.append(ThreadNode{article, {}});
+    }
     QSettings settings;
     QVector<int> descendantCounts(tree.size(), 0);
     QVector<int> traversal;
@@ -2523,7 +2876,7 @@ void MainWindow::renderHeaderList(const QString &group, const QVector<ArticleHea
         if (parent >= 0) descendantCounts[parent] += 1 + descendantCounts[*it];
     }
     const bool dark = settings.value(QStringLiteral("appearance/darkMode"), false).toBool();
-    const QString themeName = settings.value(QStringLiteral("appearance/themeName"), QStringLiteral("Default")).toString();
+    const QString themeName = m_appliedTheme;
     const auto themeColor = [&](const QString &name, const QColor &fallback) {
         const auto value = settings.value(QStringLiteral("appearance/themes/%1/%2/%3").arg(themeName, dark ? QStringLiteral("dark") : QStringLiteral("light"), name));
         const QColor color = value.canConvert<QColor>() ? value.value<QColor>() : QColor(value.toString());
@@ -2594,13 +2947,13 @@ void MainWindow::renderHeaderList(const QString &group, const QVector<ArticleHea
     auto *pump = new QTimer(this);
     pump->setInterval(0);
     connect(pump, &QTimer::timeout, this, [this, pump, pending, addNode, traversal, displayedHeaders, generation, scope, group,
-                                         candidates, from, through, onFinished, readColor, branchColor, hidden] {
+                                         candidates, from, through, threaded, onFinished, readColor, branchColor, hidden] {
         if (generation != m_articleRenderGeneration || scope != serverSettingKey(QString()) || group != m_currentGroup) {
             pump->stop(); pump->deleteLater();
             if (onFinished && scope == serverSettingKey(QString())) onFinished(true);
             return;
         }
-        if (from != m_filterFrom || through != m_filterThrough) {
+        if (threaded != m_threadArticles || from != m_filterFrom || through != m_filterThrough) {
             pump->stop(); pump->deleteLater();
             renderHeaderList(group, candidates, onFinished, hidden);
             return;
@@ -2652,10 +3005,16 @@ void MainWindow::renderHeaderList(const QString &group, const QVector<ArticleHea
             for (int child = 0; child < item->childCount(); ++child) renumber(item->child(child));
         };
         for (int root = 0; root < m_articles->topLevelItemCount(); ++root) renumber(m_articles->topLevelItem(root));
+        restoreBranches();
         m_listHidden = hidden;
         m_listHidden.filters += candidates.size() - displayedHeaders.size();
         applyFilter();
-        if (selected) m_articles->setCurrentItem(selected);
+        if (selected) {
+            if (m_rememberBranches)
+                for (auto *p = selected->parent(); p; p = p->parent())
+                    if (!p->isExpanded()) selected = p;
+            m_articles->setCurrentItem(selected);
+        }
         if (sameGroup) m_articles->verticalScrollBar()->setValue(scroll);
         m_articles->setEnabled(true);
         m_articles->setUpdatesEnabled(true);
@@ -2696,49 +3055,179 @@ void MainWindow::selectArticle(QTreeWidgetItem *item, int column)
         qCInfo(scoutUiLog) << "Thread column toggled" << item->text(0)
                            << "children" << item->childCount()
                            << "expand" << shouldExpand;
-        {
-            QSignalBlocker blocker(m_articles);
-            item->setExpanded(shouldExpand);
-            if (shouldExpand && !item->parent()) expandThreadFully(item);
-        }
-        const int row = item->data(0, Qt::UserRole).toInt();
-        if (row >= 0 && row < m_currentHeaders.size()) QSettings().setValue(QStringLiteral("threads.v7/%1/%2").arg(m_currentGroup, m_currentHeaders.at(row).messageId), shouldExpand);
-        updateThreadMarker(item);
+        changeBranch(item, shouldExpand);
         return;
     }
     const int row = item->data(0, Qt::UserRole).toInt();
     if (row < 0 || row >= m_currentHeaders.size()) return;
     m_pendingArticleRow = row;
     const auto &header = m_currentHeaders.at(row);
-    const auto cached = m_database->body(header.messageId);
-    const auto cachedRawHeaders = m_database->rawHeaders(databaseGroup(m_currentGroup), header.number);
-    if (!cached.isEmpty() && cachedRawHeaders.isEmpty()) {
-        setStatus(tr("Refreshing full headers for article %1…").arg(header.number));
-        m_client->getArticle(m_currentGroup, header.number);
-        return;
-    }
-    if (!cached.isEmpty()) {
-        m_currentArticle = {};
-        m_currentArticle.header = header;
-        m_currentArticle.rawHeaders = cachedRawHeaders;
-        m_currentArticle.header.fields = normalizedArticleFields(m_currentArticle.rawHeaders);
-        m_currentArticle.body = cached;
+    Article cached;
+    const bool connected = m_client->isConnected() || m_client->isConnecting();
+    if (m_database->cachedBody(databaseGroup(m_currentGroup), header, &cached)) {
+        if (connected && cached.rawHeaders.isEmpty() && header.number > 0) {
+            setStatus(tr("Refreshing full headers for article %1…").arg(header.number));
+            m_client->getArticle(m_currentGroup, header.number);
+            return;
+        }
+        cached.header.fields = normalizedArticleFields(cached.rawHeaders);
+        m_currentArticle = cached;
         m_openedSourceGroup = m_currentGroup;
+        m_pendingArticleRow = -1;
         renderArticle();
         markArticleRead(row);
         return;
     }
-    setStatus(tr("Retrieving article %1…").arg(header.number)); m_client->getArticle(m_currentGroup, header.number);
+    if (!connected) {
+        m_currentArticle = {};
+        renderArticle();
+        m_articleMeta->setText(header.subject);
+        m_reader->setPlainText(tr("Available when online"));
+        if (!m_client->connectionFactory()) {
+            setStatus(tr("Available when online"));
+            return;
+        }
+    }
+    setStatus(tr("Retrieving article %1…").arg(header.number));
+    m_client->getArticle(m_currentGroup, header.number);
+}
+
+void MainWindow::prepareOffline(const QString &group, qint64 threadArticle)
+{
+    if (group.isEmpty()) return;
+    if (auto *running = findChild<QProgressDialog *>("offlineProgress")) {
+        running->show();
+        running->raise();
+        return;
+    }
+    const QString scoped = databaseGroup(group);
+    const auto headers = m_database->headers(scoped);
+    QSet<qint64> members;
+    if (threadArticle >= 0) {
+        const auto tree = buildThreadTree(headers);
+        for (int i = 0; i < tree.size(); ++i) {
+            if (tree[i].article.number != threadArticle) continue;
+            int root = i;
+            while (tree[root].parent >= 0) root = tree[root].parent;
+            QVector<int> pending{root};
+            while (!pending.isEmpty()) {
+                const auto &node = tree.at(pending.takeLast());
+                members.insert(node.article.number);
+                pending += node.children;
+            }
+            break;
+        }
+    }
+    struct Batch {
+        QVector<ArticleHeader> missing;
+        int cached = 0, skipped = 0, failed = 0, next = 0;
+        bool done = false;
+    };
+    auto batch = std::make_shared<Batch>();
+    const auto cached = m_database->cachedBodyNumbers(scoped);
+    static const QRegularExpression binarySubject(QStringLiteral(
+        R"((?:\byEnc\b.*(?:\(\d+/\d+\)|\[\d+/\d+\])|\byEnc\s*$|\buuencoded\b))"), QRegularExpression::CaseInsensitiveOption);
+    for (const auto &h : eligibleHeaders(group, headers)) {
+        if (threadArticle < 0 ? h.read : !members.contains(h.number)) continue;
+        if (binarySubject.match(h.subject).hasMatch()) { ++batch->skipped; continue; }
+        if (cached.contains(h.number)) ++batch->cached;
+        else batch->missing.append(h);
+    }
+    const auto summary = [this, batch, group](const QString &state) {
+        return tr("%1 — %2 · %3 cached, %4 binaries skipped, %5 unavailable")
+            .arg(state, group).arg(batch->cached).arg(batch->skipped).arg(batch->failed);
+    };
+    if (batch->missing.isEmpty()) {
+        setStatus(summary(batch->cached ? tr("Ready offline") : tr("No eligible articles")));
+        return;
+    }
+    const auto connector = m_client->connectionFactory();
+    auto *progress = new QProgressDialog(tr("Connecting to prepare %1…").arg(group), tr("Cancel"), 0,
+                                         batch->missing.size(), this);
+    progress->setObjectName("offlineProgress");
+    progress->setWindowTitle(tr("Make Available Offline"));
+    progress->setAutoClose(false);
+    progress->setAutoReset(false);
+    progress->show();
+    auto *client = new NntpClient(progress);
+    const int task = m_tasks->rowCount();
+    m_tasks->insertRow(task);
+    m_tasks->setItem(task, 0, new QTableWidgetItem(tr("Offline reading")));
+    m_tasks->setItem(task, 1, new QTableWidgetItem(tr("Downloading")));
+    m_tasks->setItem(task, 2, new QTableWidgetItem(group));
+    const auto finish = [this, batch, client, progress, summary, task](const QString &state) {
+        if (batch->done) return;
+        batch->done = true;
+        client->disconnect(progress);
+        client->disconnectFromServer();
+        const auto message = summary(state);
+        m_tasks->item(task, 1)->setText(state);
+        m_tasks->item(task, 2)->setText(message);
+        setStatus(message);
+        progress->hide();
+        progress->deleteLater();
+    };
+    const auto next = [this, client, progress, batch, group, finish] {
+        if (batch->done) return;
+        progress->setValue(batch->next);
+        if (batch->next == batch->missing.size()) {
+            finish(batch->failed ? tr("Incomplete") : batch->cached ? tr("Ready offline") : tr("No eligible articles"));
+            return;
+        }
+        progress->setLabelText(tr("%1 · Article %2 of %3").arg(group).arg(batch->next + 1).arg(batch->missing.size()));
+        const auto &header = batch->missing.at(batch->next);
+        if (isValidMessageId(header.messageId)) client->getArticleByMessageId(group, header.messageId);
+        else client->getArticle(group, header.number);
+    };
+    connect(progress, &QProgressDialog::canceled, progress, [this, finish] { finish(tr("Canceled")); });
+    connect(client, &NntpClient::connected, progress, next, Qt::SingleShotConnection);
+    connect(client, &NntpClient::articleReceived, progress, [this, batch, scoped, next](const Article &a) {
+        if (batch->done || batch->next >= batch->missing.size()) return;
+        const auto &expected = batch->missing.at(batch->next++);
+        const QByteArray raw = a.rawHeaders.join("\n").toUtf8();
+        const auto type = mimeBaseType(mimeHeader(raw, "Content-Type")).toLower();
+        const auto disposition = mimeHeader(raw, "Content-Disposition").toLower();
+        if (a.header.messageId != expected.messageId && !expected.messageId.isEmpty()) ++batch->failed;
+        else if ((!type.isEmpty() && !type.startsWith("text/") && !type.startsWith("multipart/") && type != "message/rfc822")
+                 || disposition.startsWith("attachment") || decodeArticleAttachment(a.body, expected.subject).has_value()
+                 || (type.startsWith("multipart/") && a.body.toLower().contains("\ncontent-disposition: attachment"))) ++batch->skipped;
+        else if (m_database->saveOfflineArticle(scoped, expected, a)) ++batch->cached;
+        else ++batch->failed;
+        next();
+    });
+    connect(client, &NntpClient::errorOccurred, progress, [this, batch, finish, next](const QString &error) {
+        if (batch->done) return;
+        if (error.startsWith("430") || error.startsWith("423")) {
+            ++batch->failed;
+            ++batch->next;
+            next();
+        } else finish(tr("Download stopped: %1").arg(error));
+    });
+    if (connector) connector(*client);
+    else {
+        SettingsDialog connection(this);
+        if (connection.host().isEmpty()) { finish(tr("Configure the server to download articles")); return; }
+        const auto proxy = connection.proxyType() == "http" ? QNetworkProxy::HttpProxy :
+                           connection.proxyType() == "socks5" ? QNetworkProxy::Socks5Proxy : QNetworkProxy::NoProxy;
+        client->connectToServer(connection.host(), connection.port(), connection.username(), connection.password(),
+                                connection.tls(), proxy, connection.proxyHost(), connection.proxyPort());
+    }
 }
 
 void MainWindow::updateThreadMarker(QTreeWidgetItem *item)
 {
     if (!item) return;
+    if (m_rememberBranches || item->data(0, unreadInsideRole).isValid()) {
+        const auto subject = m_currentHeaders.value(item->data(0, Qt::UserRole).toInt()).subject;
+        const int inside = item->data(0, unreadInsideRole).toInt();
+        item->setText(0, m_rememberBranches && !item->isExpanded() && item->data(0, foldedRole).toBool()
+                          ? tr("%1  ·  %2 unread inside").arg(subject).arg(inside) : subject);
+    }
     const int descendants = item->data(0, Qt::UserRole + 1).toInt();
     QString marker;
     QColor color;
     const bool dark = QSettings().value(QStringLiteral("appearance/darkMode"), false).toBool();
-    const QString themeName = QSettings().value(QStringLiteral("appearance/themeName"), QStringLiteral("Default")).toString();
+    const QString themeName = m_appliedTheme;
     auto themeColor = [&](const QString &name, const QColor &fallback) {
         const auto value = QSettings().value(QStringLiteral("appearance/themes/%1/%2/%3").arg(themeName, dark ? QStringLiteral("dark") : QStringLiteral("light"), name));
         const QColor parsed = value.canConvert<QColor>() ? value.value<QColor>() : QColor(value.toString());
@@ -2765,6 +3254,76 @@ void MainWindow::updateThreadMarker(QTreeWidgetItem *item)
     item->setText(1, marker); item->setForeground(1, color); item->setTextAlignment(1, Qt::AlignCenter);
 }
 
+void MainWindow::restoreBranches()
+{
+    if (!m_articles) return;
+    QSignalBlocker block(m_articles);
+    if (!m_rememberBranches && m_branchStates.isEmpty()) return;
+    m_branchStates = m_rememberBranches ? m_settings.value(serverSettingKey("branches/" + m_displayedGroup)).toMap() : QVariantMap{};
+    for (QTreeWidgetItemIterator it(m_articles); *it; ++it) {
+        auto *item = *it;
+        const auto &id = m_currentHeaders.value(item->data(0, Qt::UserRole).toInt()).messageId;
+        item->setData(0, foldedRole, m_branchStates.contains(id) && !m_branchStates.value(id).toBool());
+        if (item->childCount()) item->setExpanded(false);
+    }
+    if (m_rememberBranches) {
+        for (int i = 0; i < m_articles->topLevelItemCount(); ++i) {
+            auto *root = m_articles->topLevelItem(i);
+            const auto &id = m_currentHeaders.value(root->data(0, Qt::UserRole).toInt()).messageId;
+            if (root->childCount() && m_branchStates.value(id).toBool()) expandThreadFully(root);
+        }
+    }
+}
+
+void MainWindow::changeBranch(QTreeWidgetItem *item, bool open, bool whole)
+{
+    if (!item || !item->childCount()) return;
+    QSignalBlocker block(m_articles);
+    if (whole) while (item->parent()) item = item->parent();
+    const auto id = m_currentHeaders.value(item->data(0, Qt::UserRole).toInt()).messageId;
+    if (m_rememberBranches) {
+        if (whole) {
+            // Include branches currently omitted by the date or unread filter.
+            const auto tree = buildThreadTree(m_database->headers(databaseGroup(m_displayedGroup)));
+            QVector<int> pending;
+            for (int i = 0; i < tree.size(); ++i) if (tree[i].article.messageId == id) pending << i;
+            while (!pending.isEmpty()) {
+                const auto &node = tree.at(pending.takeLast());
+                m_branchStates.remove(node.article.messageId);
+                pending += node.children;
+            }
+            QVector<QTreeWidgetItem *> visible{item};
+            while (!visible.isEmpty()) {
+                auto *node = visible.takeLast();
+                node->setData(0, foldedRole, false);
+                m_branchStates.remove(m_currentHeaders.value(node->data(0, Qt::UserRole).toInt()).messageId);
+                updateThreadMarker(node);
+                for (int i = 0; i < node->childCount(); ++i) visible << node->child(i);
+            }
+        }
+        item->setData(0, foldedRole, !open);
+        if (isValidMessageId(id)) {
+            if (open && item->parent()) m_branchStates.remove(id);
+            else m_branchStates[id] = open;
+        }
+        m_settings.setValue(serverSettingKey("branches/" + m_displayedGroup), m_branchStates);
+    }
+    item->setExpanded(open);
+    if (open) expandThreadFully(item);
+    updateThreadMarker(item);
+}
+
+void MainWindow::revealArticleRow(QTreeWidgetItem *item)
+{
+    QSignalBlocker block(m_articles);
+    for (auto *parent = item->parent(); parent; parent = parent->parent()) {
+        parent->setExpanded(true);
+        updateThreadMarker(parent);
+    }
+    m_articles->setCurrentItem(item);
+    m_articles->scrollToItem(item);
+}
+
 void MainWindow::expandThreadFully(QTreeWidgetItem *item)
 {
     if (!item) return;
@@ -2775,7 +3334,10 @@ void MainWindow::expandThreadFully(QTreeWidgetItem *item)
         // Marking it DontShowIndicator first makes Qt treat the branch as a
         // leaf, which was the root-plus-one/two-row regression.
         if (child->childCount() > 0) child->setChildIndicatorPolicy(QTreeWidgetItem::ShowIndicator);
-        expandThreadFully(child);
+        if (m_rememberBranches && child->data(0, foldedRole).toBool()) {
+            child->setExpanded(false);
+            updateThreadMarker(child);
+        } else expandThreadFully(child);
     }
     // Reassert the state after descendants have been processed. This keeps
     // the complete branch visible on Qt styles that recalculate expansion
@@ -2867,7 +3429,7 @@ void MainWindow::markArticleRead(int row)
         if (item->data(0, Qt::UserRole).toInt() == row) {
             const bool dark = QSettings().value(QStringLiteral("appearance/darkMode"), false).toBool();
             const bool themeDark = QSettings().value(QStringLiteral("appearance/darkMode"), false).toBool();
-            const QString themeName = QSettings().value(QStringLiteral("appearance/themeName"), QStringLiteral("Default")).toString();
+            const QString themeName = m_appliedTheme;
             const QString mode = themeDark ? QStringLiteral("dark") : QStringLiteral("light");
             const QVariant value = QSettings().value(QStringLiteral("appearance/themes/%1/%2/bodyText").arg(themeName, mode));
             const QColor bodyText = value.canConvert<QColor>() ? value.value<QColor>() : QColor(value.toString());
@@ -2876,6 +3438,13 @@ void MainWindow::markArticleRead(int row)
             auto font = item->font(0);
             font.setBold(false);
             item->setFont(0, font);
+            if (m_rememberBranches && item->data(0, eligibleUnreadRole).toBool()) {
+                item->setData(0, eligibleUnreadRole, false);
+                for (auto *p = item->parent(); p; p = p->parent()) {
+                    p->setData(0, unreadInsideRole, qMax(0, p->data(0, unreadInsideRole).toInt() - 1));
+                    updateThreadMarker(p);
+                }
+            }
             updateThreadMarker(item);
             return;
         }
@@ -2892,6 +3461,32 @@ void MainWindow::nextUnreadArticle()
 {
     if (!m_articles || m_displayedGroup != m_currentGroup) return;
     QTreeWidgetItem *current = m_articles->currentItem();
+    if (m_rememberBranches) {
+        QVector<QTreeWidgetItem *> rows;
+        for (QTreeWidgetItemIterator it(m_articles); *it; ++it) rows << *it;
+        const int start = rows.indexOf(current);
+        QTreeWidgetItem *ordinary = nullptr, *folded = nullptr;
+        for (int n = 1; n <= rows.size(); ++n) {
+            auto *item = rows.at((start + n) % rows.size());
+            if (!item->data(0, eligibleUnreadRole).toBool()) continue;
+            bool hidden = false, behindFold = false;
+            for (auto *p = item->parent(); p; p = p->parent()) {
+                hidden |= !p->isExpanded();
+                behindFold |= !p->isExpanded() && p->data(0, foldedRole).toBool();
+            }
+            if (!hidden) { revealArticleRow(item); selectArticle(item, 0); return; }
+            if (behindFold && !folded) folded = item;
+            if (!behindFold && !ordinary) ordinary = item;
+        }
+        if (!ordinary && !folded) { setStatus(tr("No unread articles in this group.")); return; }
+        if (!ordinary && QMessageBox::question(this, tr("Next Unread"),
+                tr("The remaining unread replies are inside collapsed branches. Reveal the next reply?"),
+                QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
+        auto *item = ordinary ? ordinary : folded;
+        revealArticleRow(item);
+        selectArticle(item, 0);
+        return;
+    }
     bool afterCurrent = current == nullptr;
     QTreeWidgetItemIterator it(m_articles);
     for (; *it; ++it) {
@@ -3008,8 +3603,12 @@ QString MainWindow::profileSettingKey(const QString &key) const
 
 QString MainWindow::serverScopeId() const
 {
+    return scopeForProfile(m_settings.value("activeProfile", "Default").toString());
+}
+
+QString MainWindow::scopeForProfile(const QString &profile) const
+{
     const auto &settings = m_settings;
-    const auto profile = settings.value(QStringLiteral("activeProfile"), QStringLiteral("Default")).toString();
     const auto prefix = QStringLiteral("profiles/%1/").arg(profile);
     const auto host = settings.value(prefix + QStringLiteral("server/host"), settings.value(QStringLiteral("server/host"))).toString().trimmed().toLower();
     const auto port = settings.value(prefix + QStringLiteral("server/port"), settings.value(QStringLiteral("server/port"), 563)).toInt();
@@ -3066,7 +3665,8 @@ void MainWindow::toggleAllHeaders()
 void MainWindow::renderArticle()
 {
     m_saveOpenedAction->setEnabled(isValidMessageId(m_currentArticle.header.messageId));
-    renderArticleInto(m_currentArticle, m_articleMeta, m_reader);
+    renderArticleInto(m_currentArticle, m_articleMeta, m_reader,m_articleFace);
+    if (m_plugins) m_plugins->articleOpened();
     updateReaderTabTitle();
 }
 
@@ -3099,6 +3699,7 @@ void MainWindow::saveOpenedArticle()
 
 void MainWindow::refreshSavedFolders()
 {
+    const auto selected = m_savedFolders->currentItem() ? m_savedFolders->currentItem()->data(0,Qt::UserRole).toString() : QString();
     QSet<QString> expanded;
     for (QTreeWidgetItemIterator it(m_savedFolders); *it; ++it)
         if ((*it)->isExpanded()) expanded.insert((*it)->data(0, Qt::UserRole).toString());
@@ -3106,10 +3707,18 @@ void MainWindow::refreshSavedFolders()
     const auto folders = m_database->folderTree(serverScopeId());
     QHash<QString, QTreeWidgetItem *> rows;
     const QString search = m_groupSearch->text().trimmed();
+    QHash<QString,int> totals;
+    for (auto it = folders.crbegin(); it != folders.crend(); ++it) {
+        totals[it->path] += it->unread;
+        totals[it->parent] += totals.value(it->path);
+    }
     for (const auto &folder : folders) {
         auto *parent = rows.value(folder.parent, m_savedFolders->invisibleRootItem());
         auto *row = new QTreeWidgetItem(parent, {folder.name});
         rows.insert(folder.path, row);
+        row->setData(1,Qt::UserRole,folder.unread);
+        row->setText(1,QString::number(expanded.contains(folder.path) ? folder.unread : totals.value(folder.path)));
+        row->setData(1,Qt::UserRole+1,totals.value(folder.path));
         row->setData(0, Qt::UserRole, folder.path);
         row->setExpanded(expanded.contains(folder.path));
         const bool match = folder.path.contains(search, Qt::CaseInsensitive);
@@ -3117,6 +3726,7 @@ void MainWindow::refreshSavedFolders()
         if (match && !search.isEmpty())
             for (auto *p = row->parent(); p; p = p->parent()) { p->setHidden(false); p->setExpanded(true); }
         row->setIcon(0, style()->standardIcon(QStyle::SP_DirClosedIcon));
+        if (folder.path == selected) m_savedFolders->setCurrentItem(row);
     }
     m_savedFolders->sortItems(0, Qt::AscendingOrder);
     if (folders.isEmpty()) {
@@ -3174,49 +3784,174 @@ void MainWindow::editFolderRouting(const QString &folder)
     dialog.exec();
 }
 
+void MainWindow::importArchive(const QString &folder)
+{
+    const auto paths = QFileDialog::getOpenFileNames(this,tr("Import Articles"),{},
+        tr("Message archives (*.mbox *.mbx *.eml *.nws);;All files (*)"));
+    importArchiveFiles(folder,paths);
+}
+
+void MainWindow::importArchiveFiles(const QString &folder,const QStringList &paths)
+{
+    if (paths.isEmpty()) return;
+    const auto scope = serverScopeId();
+    const auto dbPath = m_database->path();
+    int imported = 0, duplicates = 0, skipped = 0;
+    QProgressDialog progress(tr("Importing articles…"),tr("Cancel"),0,0,this);
+    progress.setWindowModality(Qt::WindowModal);
+    progress.setAutoClose(false);
+    auto *worker = QThread::create([&] {
+        Database db;
+        if (!db.connectFile(dbPath,false)) { skipped = paths.size(); return; }
+        auto save = [&](QByteArray &message) {
+            if (message.isEmpty()) return;
+            message.replace("\r\n","\n");
+            const auto end = message.indexOf("\n\n");
+            if (end < 1) { ++skipped; return; }
+            Article a;
+            a.rawHeaders = QString::fromUtf8(message.left(end)).split('\n');
+            const auto fields = normalizedArticleFields(a.rawHeaders);
+            auto &h = a.header;
+            h.messageId = normalizeMessageId(fields.value("message-id"));
+            if (!isValidMessageId(h.messageId)) { ++skipped; return; }
+            h.subject = fields.value("subject");
+            h.author = fields.value("from");
+            h.references = fields.value("references");
+            h.date = parseArticleDate(fields.value("date"));
+            a.body = message.mid(end+2);
+            h.bytes = a.body.size();
+            h.lines = a.body.count('\n');
+            if (db.hasFiledArticle(scope,folder,h.messageId)) { ++duplicates; return; }
+            if (db.fileOpenedArticle(scope,folder,fields.value("newsgroups").section(',',0,0),a,true)) {
+                ++imported;
+            } else ++skipped;
+        };
+        for (const auto &path : paths) {
+            if (QThread::currentThread()->isInterruptionRequested()) break;
+            QFile f(path);
+            if (!f.open(QIODevice::ReadOnly)) { ++skipped; continue; }
+            const bool mbox = f.peek(5) == "From ";
+            QByteArray message;
+            constexpr qsizetype limit = 64 * 1024 * 1024;
+            bool oversized = false;
+            bool lineStart = true;
+            while (!f.atEnd() && !QThread::currentThread()->isInterruptionRequested()) {
+                auto line = f.readLine(64*1024);
+                if (line.isEmpty() && f.error()!=QFile::NoError) { ++skipped; oversized=true; break; }
+                const bool start = lineStart;
+                lineStart = line.endsWith('\n');
+                if (mbox && start && line.startsWith("From ")) {
+                    if (!oversized) save(message);
+                    message.clear();
+                    oversized=false;
+                    continue;
+                }
+                if (oversized) continue;
+                if (mbox && start && line.startsWith('>')) {
+                    qsizetype n=1;
+                    while (n<line.size() && line[n]=='>') ++n;
+                    if (QByteArrayView(line).sliced(n).startsWith("From ")) line.remove(0,1);
+                }
+                if (message.size()+line.size()>limit) { ++skipped; oversized=true; message.clear(); }
+                else message += line;
+            }
+            if (!oversized && !QThread::currentThread()->isInterruptionRequested()) save(message);
+        }
+    });
+    QEventLoop loop;
+    connect(worker,&QThread::finished,&loop,&QEventLoop::quit);
+    connect(&progress,&QProgressDialog::canceled,worker,&QThread::requestInterruption);
+    progress.show();
+    worker->start();
+    loop.exec();
+    worker->wait();
+    delete worker;
+    progress.close();
+    refreshSavedFolders();
+    openSavedFolder(folder);
+    setStatus(tr("Imported %1 articles, %2 duplicates, %3 unreadable or oversized messages.").arg(imported).arg(duplicates).arg(skipped));
+}
+
+void MainWindow::closeFolderReader()
+{
+    if (!m_folderPage) return;
+    m_readingArea->setCurrentWidget(m_articleSplitter);
+    m_readingArea->removeWidget(m_folderPage);
+    m_folderPage->deleteLater();
+    m_folderPage = nullptr;
+    updateReaderShortcuts();
+}
+
 void MainWindow::openSavedFolder(const QString &folder)
 {
     const QString scope = serverScopeId();
-    QDialog dialog(this);
-    dialog.setWindowTitle(tr("Saved Articles — %1").arg(folder));
-    dialog.resize(qMin(width(), 920), qMin(height(), 680));
-    auto *layout = new QVBoxLayout(&dialog);
-    auto *split = new QSplitter(Qt::Vertical, &dialog);
+    closeFolderReader();
+    auto *dialog = new QWidget;
+    dialog->setObjectName("savedReader");
+    m_folderPage = dialog;
+    updateReaderShortcuts();
+    m_readingArea->addWidget(dialog);
+    m_readingArea->setCurrentWidget(dialog);
+
+
+    auto *layout = new QVBoxLayout(dialog);
+    layout->setContentsMargins(0,0,0,0);
+    auto *folderTitle = new QLabel(folder,dialog);
+    folderTitle->setTextFormat(Qt::PlainText);
+    layout->addWidget(folderTitle);
+    auto *split = new QSplitter(Qt::Vertical, dialog);
     auto *list = new QTreeWidget(split);
     list->setHeaderLabels({tr("Subject"), tr("Author"), tr("Source Group")});
     list->setRootIsDecorated(false);
     list->setAlternatingRowColors(true);
     list->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+    list->setObjectName("articlesView");
     auto *pane = new QWidget(split);
     auto *bodyLayout = new QVBoxLayout(pane);
     bodyLayout->setContentsMargins(0, 0, 0, 0);
+    pane->setObjectName("articlePane");
     auto *heading = new QLabel(pane);
+    heading->setObjectName("articleMeta");
     heading->setTextFormat(Qt::PlainText);
-    auto *linkStatus = dialogLinkStatus(&dialog);
+    auto *linkStatus = dialogLinkStatus(dialog);
     auto *reader = new LinkPreviewBrowser(linkStatus, pane);
     reader->setOpenLinks(false);
-    bodyLayout->addWidget(heading);
+    connect(reader,&QTextBrowser::anchorClicked,this,[this](const QUrl &url) {
+        if (url.scheme()=="scout-messageid") openMessageId(QUrl::fromPercentEncoding(url.toEncoded().mid(QByteArrayLiteral("scout-messageid:").size())));
+        else QDesktopServices::openUrl(url);
+    });
+    auto *header = new QHBoxLayout;
+    header->addWidget(heading,1);
+    auto *face = articleFaceLabel(header);
+    bodyLayout->addLayout(header);
+    addPgpVerification(reader, bodyLayout);
     bodyLayout->addWidget(reader);
     layout->addWidget(split);
     for (const auto &row : m_database->filedArticles(scope, folder)) {
         auto *item = new QTreeWidgetItem(list, {row.subject, row.author, row.group});
         item->setData(0, Qt::UserRole, row.id);
+        auto font = item->font(0); font.setBold(!row.read); item->setFont(0,font);
     }
-    connect(list, &QTreeWidget::currentItemChanged, &dialog, [=, this](QTreeWidgetItem *item) {
+    connect(list, &QTreeWidget::currentItemChanged, dialog, [=, this](QTreeWidgetItem *item) {
         Article article;
-        if (item && m_database->filedArticle(scope, item->data(0, Qt::UserRole).toLongLong(), &article))
+        if (item && m_database->filedArticle(scope, item->data(0, Qt::UserRole).toLongLong(), &article)) {
             article.header.fields = normalizedArticleFields(article.rawHeaders);
-        renderArticleInto(article, heading, reader);
+            if (item->font(0).bold() && m_database->markFiledRead(scope,item->data(0,Qt::UserRole).toLongLong())) {
+                auto font = item->font(0); font.setBold(false); item->setFont(0,font);
+                refreshSavedFolders();
+            }
+        }
+        renderArticleInto(article, heading, reader,face);
     });
     auto *commands = new QHBoxLayout;
-    auto *feedback = new QLabel(&dialog);
+    auto *feedback = new QLabel(dialog);
     for (bool move : {false, true}) {
         const QString title = move ? tr("Move to Folder…") : tr("Copy to Folder…");
-        auto *button = new QPushButton(title, &dialog);
+        auto *button = new QPushButton(title, dialog);
         commands->addWidget(button);
         button->setEnabled(list->topLevelItemCount() > 0);
         connect(list, &QTreeWidget::currentItemChanged, button, [button](QTreeWidgetItem *item) { button->setEnabled(item != nullptr); });
-        connect(button, &QPushButton::clicked, &dialog, [&, list, feedback, title, move, this] {
+        connect(button, &QPushButton::clicked, dialog, [=, this] {
             auto *item = list->currentItem();
             if (!item) return;
             QStringList destinations = m_database->savedFolders(scope);
@@ -3226,13 +3961,14 @@ void MainWindow::openSavedFolder(const QString &folder)
                 return;
             }
             bool ok = false;
-            const QString to = QInputDialog::getItem(&dialog, title, tr("Destination folder"), destinations, 0, false, &ok);
+            const QString to = QInputDialog::getItem(dialog, title, tr("Destination folder"), destinations, 0, false, &ok);
             if (!ok) return;
             if (!m_database->transferFiledArticle(scope, item->data(0, Qt::UserRole).toLongLong(), folder, to, move)) {
                 feedback->setText(tr("Could not file the article. Check whether the destination already contains it."));
                 return;
             }
             if (move) delete item;
+            refreshSavedFolders();
             feedback->setText(move ? tr("Moved to %1.").arg(to) : tr("Copied to %1.").arg(to));
         });
     }
@@ -3241,14 +3977,32 @@ void MainWindow::openSavedFolder(const QString &folder)
     layout->addWidget(feedback);
     layout->addWidget(linkStatus);
     list->setCurrentItem(list->topLevelItem(0));
-    dialog.exec();
+
 }
 
-void MainWindow::renderArticleInto(const Article &article, QLabel *heading, QTextBrowser *reader)
+void MainWindow::renderArticleInto(const Article &article, QLabel *heading, QTextBrowser *reader, QLabel *face)
 {
+    if (face) {
+        const auto value = article.rawHeaders.isEmpty() ? article.header.fields.value("x-face").toLatin1()
+            : mimeHeader(article.rawHeaders.join("\r\n").toLatin1(),"X-Face");
+        const auto image = decodeXFace(value);
+        face->setPixmap(QPixmap::fromImage(image));
+        face->setVisible(!image.isNull());
+    }
+    if (auto *button = reader->property("pgpVerifyButton").value<QToolButton *>()) {
+        QByteArray signedBody;
+        const QByteArray headers = article.rawHeaders.join("\r\n").toUtf8();
+        const auto type = mimeBaseType(mimeHeader(headers, "Content-Type")).toLower();
+        if (type.isEmpty() || type == "text/plain") {
+            const auto decoded = decodeMimeTransfer(article.body, mimeHeader(headers, "Content-Transfer-Encoding"));
+            if (OpenPgp::isClearSigned(decoded)) signedBody = decoded;
+        }
+        reader->setProperty("pgpSignedBody",signedBody);
+        button->setVisible(!signedBody.isEmpty());
+    }
     const bool dark = QSettings().value(QStringLiteral("appearance/darkMode"), false).toBool();
     const QString mode = dark ? QStringLiteral("dark") : QStringLiteral("light");
-    const QString themeName = QSettings().value(QStringLiteral("appearance/themeName"), QStringLiteral("Default")).toString();
+    const QString themeName = m_appliedTheme;
     auto themeColor = [&](const QString &name, const QColor &fallback) {
         QSettings settings;
         // Default is a built-in theme, not a user-editable theme. Older
@@ -3364,8 +4118,9 @@ void MainWindow::renderArticleInto(const Article &article, QLabel *heading, QTex
     html += QStringLiteral("<div style=\"white-space:pre-wrap; overflow-wrap:anywhere; word-break:break-word; max-width:100%%; margin:0; padding:0; line-height:100%;\">");
     const QStringList defaults = dark ? QStringList{QStringLiteral("#8ab4f8"), QStringLiteral("#8acb9b"), QStringLiteral("#d0a6e8"), QStringLiteral("#f0c674")} : QStringList{QStringLiteral("#2868a6"), QStringLiteral("#347a4c"), QStringLiteral("#76529a"), QStringLiteral("#9a5d25")};
     QStringList quoteColors; for (int color = 0; color < defaults.size(); ++color) quoteColors << themeColor(QStringLiteral("quote%1").arg(color + 1), QColor(defaults.at(color)));
+    const bool showKeys = appearanceSettings.value("reading/showPgpKeys", false).toBool();
     auto appendText = [&](const QByteArray &bytes) {
-        const auto bodyLines = readableBodyText(bytes).split(QLatin1Char('\n'));
+        const auto bodyLines = OpenPgp::displayText(readableBodyText(bytes), showKeys).split(QLatin1Char('\n'));
         for (int lineIndex = 0; lineIndex < bodyLines.size(); ++lineIndex) {
             const auto &line = bodyLines.at(lineIndex);
             int quoteDepth = 0; int position = 0;
@@ -3411,7 +4166,9 @@ void MainWindow::applyTheme(bool dark)
         ? QStringLiteral(" QMenuBar { background: #20252b; color: #e7edf3; min-height: 30px; } QMenuBar::item { background: transparent; color: #e7edf3; padding: 6px 10px; } QMenuBar::item:selected { background: #3a444e; } QMenu { background: #252b32; color: #e7edf3; border: 1px solid #3a444e; } QMenu::item { background: transparent; color: #e7edf3; padding: 5px 24px 5px 10px; } QMenu::item:selected { background: #315d86; color: #ffffff; } QToolButton { color: #e7edf3; } QComboBox, QComboBox QAbstractItemView { background: #303841; color: #e7edf3; selection-background-color: #315d86; selection-color: #ffffff; } QTextBrowser, QTextEdit, QLineEdit { background: #252b32; color: #e7edf3; selection-background-color: #315d86; selection-color: #ffffff; }")
         : QStringLiteral(" QMenuBar { background: #f2f4f7; color: #23313d; min-height: 30px; } QMenuBar::item { color: #23313d; padding: 6px 10px; } QMenuBar::item:selected { background: #d7dee6; } QMenu { background: #ffffff; color: #23313d; border: 1px solid #d7dee6; } QMenu::item { color: #23313d; padding: 5px 24px 5px 10px; } QMenu::item:selected { background: #cfe3f7; color: #17232e; } QToolButton { color: #23313d; } QComboBox, QComboBox QAbstractItemView { background: #ffffff; color: #23313d; selection-background-color: #cfe3f7; selection-color: #17232e; } QTextBrowser, QTextEdit, QLineEdit { background: #ffffff; color: #23313d; selection-background-color: #cfe3f7; selection-color: #17232e; }");
     QSettings themeSettings;
-    const QString themeName = themeSettings.value(QStringLiteral("appearance/themeName"), QStringLiteral("Default")).toString();
+    m_appliedTheme = ScoutThemes::current(themeSettings);
+    m_articles->setProperty("scoutTheme", m_appliedTheme);
+    const QString &themeName = m_appliedTheme;
     // Icon size is a theme preference, but it is bounded so malformed theme
     // files cannot create enormous widgets or negative sizes. Qt's device
     // pixel ratio handles high-DPI scaling after this logical size is set.
@@ -3740,6 +4497,11 @@ void MainWindow::applyTheme(bool dark)
     const auto countValue = QSettings().value(groupPalette + QStringLiteral("groupUnread"), QSettings().value(groupPalette + QStringLiteral("headerText")));
     const QColor countColor = countValue.canConvert<QColor>() ? countValue.value<QColor>() : QColor(countValue.toString());
     m_groupCountBrush = themeName != QStringLiteral("Default") && countColor.isValid() ? countColor : (dark ? QColor(QStringLiteral("#f2b84b")) : QColor(QStringLiteral("#a45a00")));
+    const QColor ink = m_groupTextBrush.style()==Qt::NoBrush ? m_groups->palette().color(QPalette::Text) : m_groupTextBrush.color();
+    const QColor base = m_groups->palette().color(QPalette::Base);
+    const QColor muted((4*ink.red()+base.red())/5,(4*ink.green()+base.green())/5,(4*ink.blue()+base.blue())/5);
+    const QColor custom = m_settings.value(groupPalette+"groupServerCount").value<QColor>();
+    m_serverCountBrush = themeName!="Default" && custom.isValid() ? custom : muted;
     // Existing item brushes and native view palettes can otherwise remain
     // visually stale until the next process launch, most noticeably on the
     // macOS Qt style. Repaint every already-created view after changing a
@@ -3764,7 +4526,7 @@ void MainWindow::applyTheme(bool dark)
     // Repaint the existing article items directly as well. This avoids
     // relying on a platform style to re-evaluate alternateBase after a live
     // theme switch, and it also works when there is no current header fetch.
-    const QString activeTheme = QSettings().value(QStringLiteral("appearance/themeName"), QStringLiteral("Default")).toString();
+    const QString activeTheme = m_appliedTheme;
     const QString activeMode = QSettings().value(QStringLiteral("appearance/darkMode"), false).toBool() ? QStringLiteral("dark") : QStringLiteral("light");
     const auto readThemeColor = [&](const QString &name, const QColor &fallback) {
         const QVariant value = QSettings().value(QStringLiteral("appearance/themes/%1/%2/%3").arg(activeTheme, activeMode, name));
@@ -3795,8 +4557,8 @@ void MainWindow::applyTheme(bool dark)
 void MainWindow::chooseTheme()
 {
     QSettings settings;
-    const QString current = settings.value(QStringLiteral("appearance/themeName"), QStringLiteral("Default")).toString();
-    const auto names = installedThemeNames(settings);
+    const QString current = ScoutThemes::current(settings);
+    const auto names = ScoutThemes::installedThemeNames(settings);
 
     QDialog dialog(this);
     dialog.setObjectName(QStringLiteral("themePicker"));
@@ -3830,7 +4592,7 @@ void MainWindow::chooseTheme()
     if (dialog.exec() != QDialog::Accepted || !list->currentItem()) return;
     const QString selected = list->currentItem()->data(Qt::UserRole).toString();
     if (selected == current) return;
-    settings.setValue(QStringLiteral("appearance/themeName"), selected);
+    settings.setValue(ScoutThemes::selectionKey(settings), selected);
     settings.sync();
     applyTheme(settings.value(QStringLiteral("appearance/darkMode"), false).toBool());
 }
@@ -3849,10 +4611,10 @@ void MainWindow::customizeTheme()
     outer->addWidget(tabs);
     auto *theme = new QComboBox(&dialog);
     QSettings settings;
-    QStringList themeNames = installedThemeNames(settings);
+    QStringList themeNames = ScoutThemes::installedThemeNames(settings);
     theme->setObjectName(QStringLiteral("editableThemeSelector"));
     theme->addItems(themeNames);
-    theme->setCurrentText(settings.value(QStringLiteral("appearance/themeName"), QStringLiteral("Default")).toString());
+    theme->setCurrentText(ScoutThemes::current(settings));
     auto *newTheme = new QPushButton(tr("New Theme…"), &dialog);
     auto *themeRow = new QWidget(&dialog); auto *themeLayout = new QHBoxLayout(themeRow); themeLayout->setContentsMargins(0, 0, 0, 0); themeLayout->addWidget(theme, 1); themeLayout->addWidget(newTheme);
     auto *removeTheme = new QPushButton(tr("Remove Theme…"), themeRow);
@@ -3866,9 +4628,8 @@ void MainWindow::customizeTheme()
     connect(removeTheme, &QPushButton::clicked, &dialog, [&] {
         const QString name = theme->currentText();
         if (!safeThemeName(name) || name.compare("Default", Qt::CaseInsensitive) == 0) return;
-        const QString active = settings.value("appearance/themeName", "Default").toString();
+        const QString active = ScoutThemes::current(settings);
         QString prompt = tr("Remove “%1” and its installed artwork from Scout?").arg(name);
-        if (active == name) prompt += "\n" + tr("Scout will switch to Default.");
         if (QMessageBox::question(&dialog, tr("Remove Theme"), prompt,
                                   QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes) return;
 
@@ -3886,10 +4647,18 @@ void MainWindow::customizeTheme()
         settings.remove("appearance/themes/" + name);
         themeNames.removeAll(name);
         settings.setValue("appearance/themeNames", themeNames);
-        if (active == name) settings.setValue("appearance/themeName", "Default");
+        if (settings.value("appearance/themeName").toString() == name)
+            settings.setValue("appearance/themeName", "Default");
+        settings.beginGroup("profiles");
+        const auto profiles = settings.childGroups();
+        settings.endGroup();
+        for (const auto &profile : profiles) {
+            const auto key = "profiles/" + profile + "/profile/themeName";
+            if (settings.value(key).toString() == name) settings.remove(key);
+        }
         settings.sync();
         theme->removeItem(theme->findText(name));
-        theme->setCurrentText(active == name ? QStringLiteral("Default") : active);
+        theme->setCurrentText(ScoutThemes::current(settings));
         if (active == name) applyTheme(settings.value("appearance/darkMode", false).toBool());
     });
     generalForm->addRow(tr("Theme:"), themeRow);
@@ -3923,9 +4692,9 @@ void MainWindow::customizeTheme()
     QStringList defaultColors = mode == QStringLiteral("dark")
         ? QStringList{QStringLiteral("#e7edf3"), QStringLiteral("#252b32"), QStringLiteral("#1b2028"), QStringLiteral("#9fc1df"), QStringLiteral("#8ea8bd"), QStringLiteral("#d6e3ee"), QStringLiteral("#9fc8ec"), QStringLiteral("#8ab4f8"), QStringLiteral("#8acb9b"), QStringLiteral("#d0a6e8"), QStringLiteral("#f0c674"), QStringLiteral("#444a73"), QStringLiteral("#ffffff"), QStringLiteral("#20252b"), QStringLiteral("#e7edf3"), QStringLiteral("#3a444e"), QStringLiteral("#3a444e")}
         : QStringList{QStringLiteral("#23313d"), QStringLiteral("#ffffff"), QStringLiteral("#f5f7fa"), QStringLiteral("#36506a"), QStringLiteral("#5a7183"), QStringLiteral("#283c4b"), QStringLiteral("#3d6f9b"), QStringLiteral("#2868a6"), QStringLiteral("#347a4c"), QStringLiteral("#76529a"), QStringLiteral("#9a5d25"), QStringLiteral("#d7dee6"), QStringLiteral("#ffffff"), QStringLiteral("#f2f4f7"), QStringLiteral("#23313d"), QStringLiteral("#d7dee6"), QStringLiteral("#d7dee6")};
-    names << QStringLiteral("groupBackground") << QStringLiteral("groupText") << QStringLiteral("groupUnread");
-    labels << tr("Newsgroup list background:") << tr("Newsgroup list text:") << tr("Newsgroup unread count:");
-    defaultColors << defaultColors.at(1) << defaultColors.at(0) << defaultColors.at(3);
+    names << QStringLiteral("groupBackground") << QStringLiteral("groupText") << QStringLiteral("groupUnread") << QStringLiteral("groupServerCount");
+    labels << tr("Newsgroup list background:") << tr("Newsgroup list text:") << tr("Newsgroup unread count:") << tr("Server article count:");
+    defaultColors << defaultColors.at(1) << defaultColors.at(0) << defaultColors.at(3) << defaultColors.at(4);
     const auto defaultFont = QFontDatabase::systemFont(QFontDatabase::GeneralFont).family();
     QVector<QPushButton *> buttons;
     auto *iconSpacing = new QSpinBox(generalPage);
@@ -4172,7 +4941,7 @@ void MainWindow::customizeTheme()
             settings.setValue(QStringLiteral("appearance/themes/%1/images/%2").arg(name, imageName), storedPath);
         }
         settings.setValue(QStringLiteral("appearance/themeNames"), themeNames);
-        settings.setValue(QStringLiteral("appearance/themeName"), name);
+        settings.setValue(ScoutThemes::selectionKey(settings), name);
         settings.sync();
         theme->setCurrentText(name);
         loadTheme();
@@ -4247,7 +5016,7 @@ void MainWindow::customizeTheme()
     if (dialog.exec() != QDialog::Accepted) return;
     const QString selectedTheme = theme->currentText();
     settings.setValue(QStringLiteral("appearance/themeNames"), themeNames);
-    settings.setValue(QStringLiteral("appearance/themeName"), selectedTheme);
+    settings.setValue(ScoutThemes::selectionKey(settings), selectedTheme);
     if (selectedTheme == QStringLiteral("Default")) {
         // Remove values written by the old editable-default behavior.
         settings.remove(QStringLiteral("appearance/themes/Default"));
@@ -4497,6 +5266,7 @@ void MainWindow::applyFilter()
 {
     const auto needle = m_filter ? m_filter->text().trimmed() : QString();
     const auto mode = m_viewFilter ? m_viewFilter->currentText() : QString();
+    const auto cachedNumbers = mode == tr("Cached") ? m_database->cachedBodyNumbers(databaseGroup(m_displayedGroup)) : QSet<qint64>{};
     auto killed = m_listHidden.killfile;
     auto filtered = m_listHidden.filters;
     qsizetype shown = 0;
@@ -4504,7 +5274,7 @@ void MainWindow::applyFilter()
         const int row = item->data(0, Qt::UserRole).toInt();
         const auto &header = m_currentHeaders.value(row);
         const bool textMatch = needle.isEmpty() || header.subject.contains(needle, Qt::CaseInsensitive) || header.author.contains(needle, Qt::CaseInsensitive);
-        const bool modeMatch = mode == tr("All articles") || (mode == tr("Unread") && !header.read) || (mode == tr("Cached") && !m_database->body(header.messageId).isEmpty());
+        const bool modeMatch = mode == tr("All articles") || (mode == tr("Unread") && !header.read) || (mode == tr("Cached") && cachedNumbers.contains(header.number));
         const bool killedNow = killedParent || (m_applyRulesToCurrentView && evaluateArticleRules(header, m_currentGroup, header.fields, {}, m_scoreRules).killed);
         bool descendantMatch = false;
         for (int i = 0; i < item->childCount(); ++i) descendantMatch = filterItem(item->child(i), killedNow) || descendantMatch;
@@ -4514,6 +5284,16 @@ void MainWindow::applyFilter()
         if (visible) ++shown;
         else if (killedNow) ++killed;
         else ++filtered;
+        if (m_rememberBranches || item->data(0, unreadInsideRole).isValid()) {
+            int unread = 0;
+            for (int i = 0; i < item->childCount(); ++i) {
+                auto *child = item->child(i);
+                unread += child->data(0, unreadInsideRole).toInt() + int(child->data(0, eligibleUnreadRole).toBool());
+            }
+            item->setData(0, eligibleUnreadRole, !killedNow && textMatch && modeMatch && !header.read);
+            item->setData(0, unreadInsideRole, unread);
+            if (item->childCount()) updateThreadMarker(item);
+        }
         item->setHidden(!visible);
         return visible;
     };
@@ -4539,8 +5319,9 @@ void MainWindow::fetchSelectedArticle()
     m_client->getArticle(m_currentGroup, header.number);
 }
 
-void MainWindow::openMessageId(const QString &messageId, bool forceRefresh)
+void MainWindow::openMessageId(const QString &messageId, bool forceRefresh,const QString &sourceGroup)
 {
+    closeFolderReader();
     const auto normalized = normalizeMessageId(messageId);
     if (!isValidMessageId(normalized)) {
         QMessageBox::information(this, tr("Invalid Message-ID"), tr("That is not a valid Message-ID."));
@@ -4549,6 +5330,13 @@ void MainWindow::openMessageId(const QString &messageId, bool forceRefresh)
     if (!m_restoringNavigation && !m_currentArticle.header.messageId.isEmpty() && m_currentArticle.header.messageId != normalized) {
         m_backHistory.append({m_currentGroup, m_currentArticle.header.messageId});
         m_forwardHistory.clear();
+    }
+    if (m_rememberBranches && m_displayedGroup == m_currentGroup) {
+        for (QTreeWidgetItemIterator it(m_articles); *it; ++it)
+            if (m_currentHeaders.value((*it)->data(0, Qt::UserRole).toInt()).messageId == normalized) {
+                revealArticleRow(*it);
+                break;
+            }
     }
     Article cached;
     QString cachedGroup;
@@ -4567,7 +5355,7 @@ void MainWindow::openMessageId(const QString &messageId, bool forceRefresh)
         return;
     }
     m_pendingMessageId = normalized;
-    m_pendingDirectGroup = cachedGroup.isEmpty() ? m_currentGroup : cachedGroup;
+    m_pendingDirectGroup = !sourceGroup.isEmpty() ? sourceGroup : cachedGroup.isEmpty() ? m_currentGroup : cachedGroup;
     m_pendingArticleRow = -1;
     if (m_pendingDirectGroup.isEmpty()) {
         QMessageBox::information(this, tr("Article Unavailable"), tr("Select a newsgroup before retrieving a Message-ID."));
@@ -4619,6 +5407,7 @@ void MainWindow::jumpToMessageId()
 
 void MainWindow::navigateBack()
 {
+    closeFolderReader();
     if (m_backHistory.isEmpty()) return;
     if (!m_currentArticle.header.messageId.isEmpty()) m_forwardHistory.append({m_currentGroup, m_currentArticle.header.messageId});
     const auto entry = m_backHistory.takeLast();
@@ -4629,6 +5418,7 @@ void MainWindow::navigateBack()
 
 void MainWindow::navigateForward()
 {
+    closeFolderReader();
     if (m_forwardHistory.isEmpty()) return;
     if (!m_currentArticle.header.messageId.isEmpty()) m_backHistory.append({m_currentGroup, m_currentArticle.header.messageId});
     const auto entry = m_forwardHistory.takeLast();
@@ -4784,6 +5574,7 @@ void MainWindow::markGroupRead()
         m_currentArticle = {};
         m_pendingArticleRow = -1;
         m_articles->clear();
+        if (m_articleFace) m_articleFace->hide();
         if (m_reader) m_reader->clear();
         if (m_articleMeta) m_articleMeta->setText(tr("No new articles loaded"));
         if (m_viewFilter) m_viewFilter->setCurrentIndex(1);
@@ -4792,16 +5583,6 @@ void MainWindow::markGroupRead()
         applyFilter();
     }
     setStatus(tr("Marked %1 cached articles read in %2.").arg(headers.size()).arg(group));
-}
-
-void MainWindow::catchUpGroup()
-{
-    auto *item = m_groups->currentItem(); if (!item) return;
-    const auto group = item->data(0, Qt::UserRole).toString();
-    // Catch Up intentionally changes local read state for the cached range. The next
-    // header refresh establishes the server high-water mark without downloading old bodies.
-    markGroupRead();
-    setStatus(tr("Caught up %1. New headers will be retrieved on the next refresh.").arg(group));
 }
 
 void MainWindow::getNewSelectedGroupHeaders()
@@ -4992,11 +5773,11 @@ void MainWindow::showHelpCenter(bool openKeyboardReference)
         "<p><b>View → New Reader Tab</b> opens an independent reader. Group and article context menus can open items in a new tab. "
         "Tabs, selected articles, filters and scroll positions are restored after a normal quit. <b>Zoom Article</b> hides or shows the article list.</p>"
         "<a name='retrieval'></a><h2>Subscriptions and retrieval</h2><p>Subscriptions and cached articles are scoped to their saved server. "
-        "Connecting refreshes subscribed headers in the background. Use <b>Get New Headers</b> for the selected group or <b>Refresh Subscribed Headers</b> for all subscriptions. "
+        "Hover over a group to see its server count. Right-click the heading and choose Show Server Count to toggle the column independently in All groups and Subscriptions only. By default it appears in All groups. The Server column shows the last count reported by GROUP. A ~ marks an estimate from the server directory, which can include expired articles. Connecting refreshes subscribed headers in the background. Use <b>Get New Headers</b> for the selected group or <b>Refresh Subscribed Headers</b> for all subscriptions. "
         "The normal refresh advances from the saved retrieval position; it is separate from explicitly fetching older headers.</p>"
         "<p><b>Server → Retrieve Headers…</b> can sample a recent number, the last N calendar days, or an inclusive date range. "
         "Date retrieval may scan a large server range and take time. <b>All</b> includes cached read articles; <b>Unread</b> hides them. "
-        "Use <b>View → Task Manager</b> for progress. Status counts identify articles hidden by filters or killfiles.</p>"
+        "In Settings → Reading you can enable or disable single-letter shortcuts. N opens the next unread article and J the next unread thread. Use <b>View → Task Manager</b> for progress. Status counts identify articles hidden by filters or killfiles.</p>"
         "<h2>Scoring and killfiles</h2><p><b>View → Scoring Rules…</b> supports Subject, Author, Group, Message-ID, header, Bytes, Lines and Body rules. "
         "Contains, Exact, Wildcard and Regex matching are case-insensitive. Specific header names omit the colon. Rules can be global or group-specific. "
         "Use this dialog to edit or remove a killfile or ignore-subthread rule. Hiding an article does not delete the server’s copy.</p>"
@@ -5006,12 +5787,17 @@ void MainWindow::showHelpCenter(bool openKeyboardReference)
         "Use <b>Emoji</b> to browse 3,972 offline tiles, including skin tones, flags and recently used emoji. Choose <b>Reflow</b> to wrap ordinary prose to 72 columns. <b>Preview</b> renders Markdown locally; <b>Preview source…</b> shows the outgoing article and UTF-8 headers. "
         "Spelling options and dictionaries are in Configure.</p>"
         "<p><b>Attach File…</b> adds one file, posted using yEnc. Files larger than 256 KiB are split into numbered articles. Keep the original file accessible while a draft or retry needs it. "
+        "In Settings → Reading, enable <b>Remember collapsed branches</b> to keep folded replies closed after refresh or restart. "
+        "Click a branch to reopen it, or right-click and choose <b>Expand Whole Thread</b> to clear every fold in the thread.</p>"
+        "<p>Right-click an article and choose <b>Make Thread Available Offline</b>, or right-click a group and choose "
+        "<b>Make Unread Articles Available Offline</b>. You can keep reading or cancel while bodies download. "
+        "Ready offline means the selected text articles are cached. Open them normally when disconnected.</p><p>"
         "<b>Article → Save Decoded Binary…</b> saves a valid attachment and can fetch multipart segments using cached group headers; retrieve missing headers first if parts cannot be found. If a cached part is damaged, select it and choose <b>Article → Fetch/Refresh Selected Body</b> before retrying.</p>"
-        "<p>Scout saves a draft before sending and can reconnect when needed. Confirmed server acceptance clears the draft. "
+        "<p>Scout saves a draft before sending and can reconnect when needed. Confirmed server acceptance clears the draft. Open <b>View → Outbox and Sent</b> for the outgoing source, posting identity, groups, and delivery status. View on Server looks up the article by Message-ID. "
         "If Scout reports uncertain delivery, check the group before retrying to avoid a duplicate.</p>"
         "<a name='folders'></a><h2>Saved articles and routing</h2><p>Right-click an article and choose <b>Save to Folder</b>, or use "
         "<b>Article → Save Open Article to Folder…</b>, including for a Message-ID lookup. Click the sidebar’s Newsgroups heading to switch to <b>Saved Articles</b>. "
-        "Create root folders from that heading menu and subfolders from a folder’s context menu.</p>"
+        "Select a folder to read it in the main window. Right-click to create a subfolder, rename, or import EML, NWS or mbox articles. Drag a folder onto its new parent or drop in empty space to move it to the root. A collapsed folder includes unread articles from its descendants.</p>"
         "<p>Saved copies retain their body and headers for offline reading. The folder reader can copy or move an article to another folder. "
         "A folder’s <b>Routing Rules…</b> can file downloaded bodies by subject, author or source group. Rules do not retroactively file old articles or file header-only downloads.</p>"
         "<a name='profiles'></a><h2>Servers and posting profiles</h2><p>In <b>Server → Configure</b>, Servers stores connections and assigns each a posting profile. "
@@ -5197,11 +5983,12 @@ void MainWindow::followUpToGroup()
     }
     const auto subject = m_currentArticle.header.subject.startsWith(QStringLiteral("Re:"), Qt::CaseInsensitive) ? m_currentArticle.header.subject : QStringLiteral("Re: ") + m_currentArticle.header.subject;
     const auto quoted = replyIntroduction() + quoteText(stripQuotedSignature(QString::fromUtf8(m_currentArticle.body)));
-    composePost(destination, subject, quoted, m_currentArticle.header.messageId, m_currentArticle.header.references, !chooseDestination);
+    composePost(destination, subject, quoted, m_currentArticle.header.messageId, m_currentArticle.header.references, !chooseDestination, originalGroups, followup);
 }
 
 void MainWindow::composePost(const QString &initialGroup, const QString &initialSubject, const QString &initialBody,
-                             const QString &replyToMessageId, const QString &replyToReferences, bool restoreDraftDestination)
+                             const QString &replyToMessageId, const QString &replyToReferences, bool restoreDraftDestination,
+                             const QStringList &originalGroups, const QString &requestedFollowup)
 {
     if (!m_pendingDraftPrefix.isEmpty()) {
         setStatus(tr("Waiting for the server to confirm the previous post."));
@@ -5261,6 +6048,18 @@ void MainWindow::composePost(const QString &initialGroup, const QString &initial
         dialog.setWindowTitle(tr("Compose Usenet Post — Recovered Draft"));
     }
     QString attachment = draftSettings.value(draftPrefix + "attachment").toString();
+    auto *includeKey = new QAction(tr("Include my public key"), &dialog);
+    auto *signPost = new QAction(tr("Sign article body"), &dialog);
+    includeKey->setCheckable(true); signPost->setCheckable(true);
+    const QString keyPreference = prefix + "profile/publicKeyInPosts";
+    const auto keyChoice = settings.value(keyPreference).toString();
+    const bool inherited = settings.value("writing/includePgpKey", false).toBool();
+    const bool legacyOptOut = hasDraft && draftSettings.contains(draftPrefix + "includePgpKey")
+        && !draftSettings.value(draftPrefix + "includePgpKey").toBool();
+    includeKey->setChecked(keyChoice == "include" || (keyChoice.isEmpty() && inherited && !legacyOptOut));
+    includeKey->setToolTip(tr("Remember this choice for the current posting profile."));
+    signPost->setChecked(hasDraft && draftSettings.value(draftPrefix+"signPgp", false).toBool());
+    QComboBox *followupTarget = nullptr;
     bool draftDirty = !hasDraft;
     auto saveDraft = [&, draftPrefix] {
         if (!draftDirty) return;
@@ -5279,6 +6078,9 @@ void MainWindow::composePost(const QString &initialGroup, const QString &initial
         settings.setValue(draftPrefix + QStringLiteral("subject"), subject->text());
         settings.setValue(draftPrefix + QStringLiteral("body"), text);
         settings.setValue(draftPrefix + "attachment", attachment);
+        if (followupTarget) settings.setValue(draftPrefix + "followupTarget", followupTarget->currentData());
+        if (!keyChoice.isEmpty()) settings.remove(draftPrefix + "includePgpKey");
+        settings.setValue(draftPrefix+"signPgp",signPost->isChecked());
         settings.setValue(draftPrefix + QStringLiteral("replyTo"), replyToMessageId);
         settings.setValue(draftPrefix + QStringLiteral("updated"), QDateTime::currentDateTimeUtc());
     };
@@ -5309,6 +6111,9 @@ void MainWindow::composePost(const QString &initialGroup, const QString &initial
     form->addRow(tr("Subject:"), subject);
     form->addRow(tr("Posting as:"), new QLabel(identity, details));
 
+    if (!replyToMessageId.isEmpty())
+        followupTarget = m_plugins->addFollowupReview(form, group, originalGroups, requestedFollowup,
+                                                       draftSettings.value(draftPrefix + "followupTarget").toString());
     auto *message = new QGroupBox(tr("Message"), &dialog);
     auto *messageLayout = new QVBoxLayout(message);
     auto *editorTabs = new QTabWidget(message);
@@ -5324,6 +6129,11 @@ void MainWindow::composePost(const QString &initialGroup, const QString &initial
         action->setToolTip(tip);
         return action;
     };
+    auto *pgp = new QToolButton(editorTools);
+    pgp->setText(tr("OpenPGP")); pgp->setPopupMode(QToolButton::InstantPopup);
+    auto *pgpMenu = new QMenu(pgp);
+    pgpMenu->addAction(includeKey); pgpMenu->addAction(signPost);
+    pgp->setMenu(pgpMenu); editorTools->addWidget(pgp);
     auto *emojiAction = editorTools->addAction(QIcon(QStringLiteral(":/emoji/grinning.png")), tr("Emoji"));
     emojiAction->setObjectName("insertEmoji");
     emojiAction->setToolTip(tr("Insert an emoji at the cursor"));
@@ -5346,124 +6156,18 @@ void MainWindow::composePost(const QString &initialGroup, const QString &initial
     draftTimer->setInterval(750);
     connect(draftTimer, &QTimer::timeout, &dialog, saveDraft);
     auto scheduleDraftSave = [draftTimer, &draftDirty] { draftDirty = true; draftTimer->start(); };
+    if (followupTarget) connect(followupTarget, &QComboBox::currentIndexChanged, &dialog, scheduleDraftSave);
+    connect(includeKey, &QAction::toggled, &dialog, [&](bool checked) {
+        settings.setValue(keyPreference, checked ? QStringLiteral("include") : QStringLiteral("omit"));
+        scheduleDraftSave();
+    });
+    connect(signPost, &QAction::toggled, &dialog, scheduleDraftSave);
     connect(group, &QLineEdit::textChanged, &dialog, scheduleDraftSave);
     connect(subject, &QLineEdit::textChanged, &dialog, scheduleDraftSave);
     connect(body, &QTextEdit::textChanged, &dialog, scheduleDraftSave);
     connect(previewAction, &QAction::triggered, &dialog, [editorTabs] { editorTabs->setCurrentIndex(1); });
-    connect(spellAction, &QAction::triggered, &dialog, [body, &dialog] {
-        QSettings spellSettings;
-        if (!spellSettings.value(QStringLiteral("writing/spellCheckEnabled"), true).toBool()) {
-            QMessageBox::information(&dialog, QObject::tr("Spell Checking Disabled"), QObject::tr("Enable offline spell checking in Server → Configure → Writing."));
-            return;
-        }
-        QString dictionaryPath = spellSettings.value(QStringLiteral("writing/dictionaryPath")).toString();
-        const QStringList candidates{dictionaryPath, QStringLiteral("/usr/share/hunspell/en_US.dic"), QStringLiteral("/usr/share/myspell/dicts/en_US.dic"), QStringLiteral("/usr/share/dict/words")};
-        QFile dictionary;
-        for (const auto &candidate : candidates) if (!candidate.isEmpty() && QFileInfo::exists(candidate)) { dictionary.setFileName(candidate); if (dictionary.open(QIODevice::ReadOnly | QIODevice::Text)) break; }
-        if (!dictionary.isOpen()) {
-            QMessageBox::information(&dialog, QObject::tr("No Local Dictionary"), QObject::tr("Choose a Hunspell .dic file in Server → Configure → Writing. No draft text was sent anywhere."));
-            return;
-        }
-        QSet<QString> words;
-        QTextStream stream(&dictionary);
-        bool first = true;
-        while (!stream.atEnd()) {
-            QString word = stream.readLine().trimmed();
-            if (first) { first = false; if (word.toInt() > 0) continue; }
-            const int slash = word.indexOf(QLatin1Char('/')); if (slash >= 0) word.truncate(slash);
-            if (!word.isEmpty()) words.insert(word.toLower());
-        }
-        QList<QTextEdit::ExtraSelection> selections;
-        const QTextCursor activeCursor = body->textCursor();
-        const bool selectionOnly = activeCursor.hasSelection() && !activeCursor.selectedText().trimmed().isEmpty();
-        const int textOffset = selectionOnly ? activeCursor.selectionStart() : 0;
-        const auto text = selectionOnly ? activeCursor.selectedText() : body->toPlainText();
-        const QRegularExpression wordExpression(QStringLiteral("\\b[\\p{L}][\\p{L}'-]{2,}\\b"));
-        auto match = wordExpression.globalMatch(text);
-        int unknown = 0;
-        while (match.hasNext()) {
-            const auto found = match.next();
-            const auto word = found.captured().toLower();
-            if (words.contains(word) || word.size() <= 2) continue;
-            QTextCursor cursor = body->textCursor(); cursor.setPosition(textOffset + found.capturedStart()); cursor.setPosition(textOffset + found.capturedEnd(), QTextCursor::KeepAnchor);
-            QTextEdit::ExtraSelection selection; selection.cursor = cursor; selection.format.setUnderlineStyle(QTextCharFormat::SpellCheckUnderline); selection.format.setUnderlineColor(Qt::red); selections.append(selection); ++unknown;
-        }
-        body->setExtraSelections(selections);
-        const auto scope = selectionOnly ? QObject::tr("selected text") : QObject::tr("draft");
-        QMessageBox::information(&dialog, QObject::tr("Spell Check"), unknown == 0 ? QObject::tr("No possible spelling errors found in the %1.").arg(scope) : QObject::tr("%1 possible spelling error(s) marked in red in the %2. This offline checker does not send your draft anywhere.").arg(unknown).arg(scope));
-    });
-    auto *spellTimer = new QTimer(body);
-    spellTimer->setSingleShot(true);
-    spellTimer->setInterval(350);
-    using SpellingRanges = QList<QPair<int, int>>;
-    auto *spellJob = new QFutureWatcher<SpellingRanges>(body);
-    auto dictionary = std::make_shared<QSet<QString>>();
-    const auto dictionaryPath = settings.value("writing/dictionaryPath").toString();
-    int checkedRevision = -1;
-    connect(spellTimer, &QTimer::timeout, body, [&, spellJob, dictionary, dictionaryPath] {
-        if (spellJob->isRunning()) return;
-        checkedRevision = body->document()->revision();
-        const auto text = body->toPlainText();
-        auto promise = std::make_shared<QPromise<SpellingRanges>>();
-        promise->start();
-        spellJob->setFuture(promise->future());
-        QThreadPool::globalInstance()->start([text, dictionary, dictionaryPath, promise] {
-            if (dictionary->isEmpty()) {
-                const QStringList paths{dictionaryPath, "/usr/share/hunspell/en_US.dic",
-                    "/usr/share/myspell/dicts/en_US.dic", "/usr/share/dict/words"};
-                for (const auto &path : paths) {
-                    QFile file(path);
-                    if (path.isEmpty() || !file.open(QIODevice::ReadOnly | QIODevice::Text)) continue;
-                    QTextStream input(&file);
-                    int line = 0;
-                    while (!input.atEnd()) {
-                        auto word = input.readLine().section('/', 0, 0).trimmed();
-                        if (++line == 1 && word.toInt() > 0) continue;
-                        if (!word.isEmpty()) dictionary->insert(word.toLower());
-                    }
-                    break;
-                }
-            }
-            SpellingRanges ranges;
-            if (!dictionary->isEmpty()) {
-                static const QRegularExpression words(QStringLiteral("\\b[\\p{L}][\\p{L}'-]{2,}\\b"));
-                qsizetype offset = 0;
-                for (auto line : QStringView(text).tokenize(QLatin1Char('\n'))) {
-                    if (promise->isCanceled()) break;
-                    if (!line.trimmed().startsWith('>') && !line.startsWith(u"-- ")) {
-                        auto matches = words.globalMatch(line.toString());
-                        while (matches.hasNext()) {
-                            const auto match = matches.next();
-                            if (!dictionary->contains(match.captured().toLower()))
-                                ranges.append({int(offset + match.capturedStart()), int(match.capturedLength())});
-                        }
-                    }
-                    offset += line.size() + 1;
-                }
-            }
-            promise->addResult(ranges);
-            promise->finish();
-        });
-    });
-    connect(spellJob, &QFutureWatcher<SpellingRanges>::finished, &dialog, [&] {
-        if (checkedRevision != body->document()->revision()) { spellTimer->start(); return; }
-        if (spellJob->isCanceled()) return;
-        QList<QTextEdit::ExtraSelection> selections;
-        for (const auto &[start, length] : spellJob->result()) {
-            QTextEdit::ExtraSelection mark;
-            mark.cursor = QTextCursor(body->document());
-            mark.cursor.setPosition(start);
-            mark.cursor.setPosition(start + length, QTextCursor::KeepAnchor);
-            mark.format.setUnderlineStyle(QTextCharFormat::SpellCheckUnderline);
-            mark.format.setUnderlineColor(Qt::red);
-            selections.append(mark);
-        }
-        body->setExtraSelections(selections);
-    });
-    if (settings.value("writing/spellCheckEnabled", true).toBool()) {
-        connect(body, &QTextEdit::textChanged, spellTimer, qOverload<>(&QTimer::start));
-        connect(&dialog, &QDialog::finished, spellJob, [spellJob] { spellJob->cancel(); });
-    }
+    m_plugins->composerOpened(body, editorTools);
+    installComposerSpelling(body, spellAction, draftPrefix);
     connect(emojiAction, &QAction::triggered, &dialog, [body, &dialog] {
         const auto emoji = chooseEmoji(&dialog);
         if (!emoji.isEmpty()) body->insertPlainText(emoji);
@@ -5481,6 +6185,7 @@ void MainWindow::composePost(const QString &initialGroup, const QString &initial
     });
     count->setText(tr("%1 characters").arg(body->toPlainText().size()));
 
+    const QByteArray textPostId = "<" + QUuid::createUuid().toString(QUuid::WithoutBraces).toLatin1() + "@scout.invalid>";
     auto buildArticle = [&, this](QByteArray *result, QString *error) {
         const auto destination = group->text().trimmed();
         const auto title = subject->text().trimmed();
@@ -5544,11 +6249,22 @@ void MainWindow::composePost(const QString &initialGroup, const QString &initial
             if (!bodyText.isEmpty() && !bodyText.endsWith(QLatin1Char('\n'))) bodyText += QLatin1Char('\n');
             bodyText += QStringLiteral("\n-- \n") + signature;
         }
+        if (includeKey->isChecked() || signPost->isChecked()) {
+            if (!attachment.isEmpty()) {
+                *error = tr("Inline OpenPGP applies to text posts. Disable the OpenPGP options or remove the binary attachment.");
+                return false;
+            }
+            QByteArray bytes = bodyText.toUtf8();
+            if (!OpenPgp::prepare(&dialog, bytes, settings.value(prefix+"profile/pgpFingerprint").toString(),
+                                  address, includeKey->isChecked(), signPost->isChecked(), error)) return false;
+            bodyText = QString::fromUtf8(bytes);
+        }
         QStringList lines = bodyText.replace(QStringLiteral("\r\n"), QStringLiteral("\n"))
             .replace(QLatin1Char('\r'), QLatin1Char('\n')).split(QLatin1Char('\n'));
         for (auto &line : lines) if (line.startsWith(QLatin1Char('.'))) line.prepend(QLatin1Char('.'));
 
         QByteArray article;
+        if (attachment.isEmpty()) article += "Message-ID: " + textPostId + "\r\n";
         article += "From: " + from.toUtf8() + "\r\n";
         article += "Newsgroups: " + destination.toUtf8() + "\r\n";
         article += "Subject: " + title.toUtf8() + "\r\n";
@@ -5560,7 +6276,8 @@ void MainWindow::composePost(const QString &initialGroup, const QString &initial
             if (!references.contains(replyToMessageId.trimmed())) references << replyToMessageId.trimmed();
             article += "References: " + references.join(QLatin1Char(' ')).toUtf8() + "\r\n";
             article += "In-Reply-To: " + replyToMessageId.trimmed().toUtf8() + "\r\n";
-            article += "Followup-To: " + destination.toUtf8() + "\r\n";
+            const auto target = followupTarget ? followupTarget->currentData().toString() : QString();
+            article += "Followup-To: " + (target.isEmpty() ? destination : target).toUtf8() + "\r\n";
         }
         const auto organization = settings.value(prefix + "profile/organization").toString().trimmed();
         if (organization.contains(QRegularExpression(QStringLiteral("[\\r\\n\\0]")))) {
@@ -5630,6 +6347,72 @@ void MainWindow::composePost(const QString &initialGroup, const QString &initial
     footer->addWidget(removeAttachment);
     footer->addWidget(preview);
     footer->addStretch(1);
+    bool routeAccepted = false;
+    auto *routeBox = new QWidget(&dialog);
+    auto *routeLayout = new QHBoxLayout(routeBox);
+    routeLayout->setContentsMargins(0, 0, 0, 0);
+    auto rebuildRoutes = [&] {
+        while (auto *child = routeLayout->takeAt(0)) { child->widget()->deleteLater(); delete child; }
+        const auto routes = m_plugins->postingRoutes();
+        routeBox->setVisible(!routes.isEmpty());
+        for (const auto &manifest : routes) {
+            const auto routeName = manifest["name"].toString();
+            auto *button = new QPushButton(tr("Send via %1…").arg(routeName), routeBox);
+            button->setAutoDefault(false);
+            button->setObjectName("postingRouteButton");
+            routeLayout->addWidget(button);
+            connect(button, &QPushButton::clicked, &dialog, [&, manifest, routeName] {
+                if (!m_plugins->postingRoutes().contains(manifest)) return;
+                if (!attachment.isEmpty()) {
+                    QMessageBox::information(&dialog, routeName, tr("Remove the attachment to send a plain-text article via this route."));
+                    return;
+                }
+                saveDraft();
+                draftSettings.setValue(draftPrefix + "chosenRoute", routeName);
+                draftSettings.sync();
+                const auto connectionPrefix = QStringLiteral("profiles/%1/proxy/").arg(profile);
+                const auto proxyValue = [&](const QString &key, const QVariant &fallback) {
+                    return settings.value(connectionPrefix + key, settings.value("proxy/" + key, fallback));
+                };
+                RouteDraft draft;
+                draft.groups = group->text();
+                draft.subject = subject->text();
+                draft.body = body->toPlainText();
+                if (!replyToMessageId.isEmpty()) {
+                    // Remove the regular profile’s generated reply introduction from the
+                    // route copy; the quoted content remains visible for review.
+                    const auto intro = replyIntroduction();
+                    const QString quotedPrefix = intro + "> ";
+                    if (!intro.isEmpty() && initialBody.startsWith(quotedPrefix)) {
+                        if (draft.body.startsWith(quotedPrefix)) draft.body.remove(0, intro.size());
+                        else draft.body.replace("\n" + quotedPrefix, "\n> ");
+                    }
+                }
+                draft.settingsPrefix = draftPrefix;
+                for (const auto &field : {"from","realName","signature","pgpFingerprint","xface"})
+                    draft.identityMarkers << settings.value(prefix + "profile/" + field).toString().trimmed();
+                draft.proxyType = proxyValue("type", "none").toString();
+                draft.proxyHost = proxyValue("host", "").toString();
+                draft.proxyPort = proxyValue("port", 1080).toInt();
+                const auto receipt = reviewPostingRoute(&dialog, manifest, draft);
+                if (!receipt.accepted) return;
+                routeAccepted = true;
+                draftTimer->stop();
+                draftSettings.remove(draftPrefix);
+                draftSettings.sync();
+                const int row = m_tasks->rowCount();
+                m_tasks->insertRow(row);
+                m_tasks->setItem(row, 0, new QTableWidgetItem(routeName));
+                m_tasks->setItem(row, 1, new QTableWidgetItem(tr("Accepted by server")));
+                m_tasks->setItem(row, 2, new QTableWidgetItem(group->text() + " " + receipt.messageId));
+                setStatus(tr("%1 accepted the article for %2. %3").arg(QUrl(manifest["server"].toString()).host(), group->text(), receipt.messageId));
+                dialog.accept();
+            });
+        }
+    };
+    rebuildRoutes();
+    connect(m_plugins, &PluginHost::pluginsChanged, &dialog, rebuildRoutes);
+    footer->addWidget(routeBox);
     footer->addWidget(buttons);
     layout->addLayout(footer);
     layout->addWidget(linkStatus);
@@ -5659,9 +6442,19 @@ void MainWindow::composePost(const QString &initialGroup, const QString &initial
     });
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     connect(&dialog, &QDialog::rejected, &dialog, saveDraft);
+    QByteArray article;
     connect(buttons, &QDialogButtonBox::accepted, &dialog, [&, this] {
-        QByteArray article;
+        const auto lastRoute = draftSettings.value(draftPrefix + "chosenRoute").toString();
+        if (!lastRoute.isEmpty() && QMessageBox::question(&dialog, tr("Use your regular posting identity?"),
+                tr("This draft was opened in %1. Regular Post uses %2 and your usual headers. Continue with regular posting?")
+                    .arg(lastRoute, identity), QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes) return;
+        if (draftSettings.contains(draftPrefix + "unconfirmedRoute") &&
+            QMessageBox::question(&dialog, tr("Delivery unconfirmed"), tr("A previous copy may already be on the server. Send again?"),
+                                  QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes) return;
         QString error;
+        if (draftSettings.value(draftPrefix+"checkDelivery").toBool() &&
+            QMessageBox::question(&dialog,tr("Send Again?"),tr("The previous attempt may already be on the server. Send again?"),
+                                  QMessageBox::Yes|QMessageBox::Cancel,QMessageBox::Cancel)!=QMessageBox::Yes) return;
         if (!buildArticle(&article, &error)) {
             QMessageBox::warning(&dialog, tr("Cannot post"), error);
             return;
@@ -5677,9 +6470,7 @@ void MainWindow::composePost(const QString &initialGroup, const QString &initial
     });
     if (dialog.exec() != QDialog::Accepted) return;
 
-    QByteArray article;
-    QString error;
-    if (!buildArticle(&article, &error)) return;
+    if (routeAccepted) return;
     int saved = settings.beginReadArray(prefix + QStringLiteral("profile/customHeaders"));
     settings.endArray();
     qCInfo(scoutUiLog) << "Posting article with" << saved << "custom headers" << group->text().trimmed();
@@ -5723,7 +6514,127 @@ void MainWindow::composePost(const QString &initialGroup, const QString &initial
     m_pendingDraftPrefix = draftPrefix;
     m_activity->setRange(0, 0);
     setStatus((m_client->isConnected() ? tr("Posting to %1…") : tr("Connecting to post to %1…")).arg(group->text().trimmed()));
-    m_client->post(article);
+    submitPost(article);
+}
+
+void MainWindow::submitPost(const QByteArray &article)
+{
+    const auto headers = article.left(article.indexOf("\r\n\r\n"));
+    Database::PostRecord post;
+    post.scope = serverScopeId();
+    post.server = m_settings.value("activeProfile","Default").toString();
+    post.identity = QString::fromUtf8(mimeHeader(headers,"From"));
+    post.groups = QString::fromUtf8(mimeHeader(headers,"Newsgroups"));
+    post.subject = QString::fromUtf8(mimeHeader(headers,"Subject"));
+    post.messageId = QString::fromUtf8(mimeHeader(headers,"Message-ID"));
+    const QByteArray source = article.endsWith("\r\n") ? article : article + "\r\n";
+    m_postHistoryId = m_database->recordPost(post,source);
+    if (!m_postHistoryId) {
+        m_uploadFile.close();
+        m_pendingDraftPrefix.clear();
+        m_activity->setRange(0,1);
+        m_activity->setValue(0);
+        setStatus(tr("Could not save the outgoing article. Draft kept. Nothing sent."));
+        return;
+    }
+    // A crash after writing the body can leave no final response. A recovered
+    // draft must ask before resending that attempt.
+    if (!m_pendingDraftPrefix.isEmpty()) {
+        m_settings.setValue(m_pendingDraftPrefix+"checkDelivery",true);
+        m_settings.sync();
+    }
+    emit postingHistoryChanged();
+    m_client->post(source);
+}
+
+void MainWindow::showPostingHistory()
+{
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Outbox and Sent"));
+    dialog.resize(870,560);
+    auto *layout = new QVBoxLayout(&dialog);
+    auto *split = new QSplitter(Qt::Vertical,&dialog);
+    layout->addWidget(split);
+    auto *list = new QTreeWidget(split);
+    list->setRootIsDecorated(false);
+    list->setHeaderLabels({tr("Subject"),tr("Delivery"),tr("Server"),tr("Date")});
+    list->header()->setSectionResizeMode(0,QHeaderView::Stretch);
+    auto *preview = new QPlainTextEdit(split);
+    preview->setReadOnly(true);
+    preview->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    auto *details = new QLabel(&dialog);
+    details->setTextFormat(Qt::PlainText);
+    details->setWordWrap(true);
+    details->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    layout->addWidget(details);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close,&dialog);
+    auto *older = buttons->addButton(tr("Show Older"),QDialogButtonBox::ActionRole);
+    auto *save = buttons->addButton(tr("Save Outgoing Source…"),QDialogButtonBox::ActionRole);
+    auto *view = buttons->addButton(tr("View on Server"),QDialogButtonBox::ActionRole);
+    layout->addWidget(buttons);
+    connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+    QVector<Database::PostRecord> rows;
+    auto selected = [&]() -> Database::PostRecord {
+        const int index = list->indexOfTopLevelItem(list->currentItem());
+        return rows.value(index);
+    };
+    auto showSelected = [&] {
+        const auto row = selected();
+        constexpr int previewLimit = 256*1024;
+        const auto source = m_database->postSource(row.id,previewLimit+1);
+        preview->setPlainText(QString::fromUtf8(source.left(previewLimit)));
+        if (source.size()>previewLimit) preview->appendPlainText(tr("[Preview truncated. Save Outgoing Source for the full article.]"));
+        details->setText(row.id ? tr("From: %1\nNewsgroups: %2\nMessage-ID: %3").arg(row.identity,row.groups,row.messageId)
+                + (row.detail.isEmpty() ? QString() : "\n"+row.detail) : tr("Articles appear here when you send them."));
+        save->setEnabled(row.id!=0);
+        view->setEnabled(isValidMessageId(row.messageId) && row.id!=m_postHistoryId &&
+                         (m_pendingDraftPrefix.isEmpty() || row.scope==serverScopeId()) &&
+                         scopeForProfile(row.server)==row.scope &&
+                         m_settings.value("profileNames",QStringList{"Default"}).toStringList().contains(row.server));
+    };
+    auto load = [&](bool append) {
+        const auto previous = selected().id;
+        QSignalBlocker block(list);
+        if (!append) { list->clear(); rows.clear(); }
+        const auto page = m_database->postHistory(rows.isEmpty() ? 0 : rows.last().id);
+        for (const auto &row : page) {
+            rows.append(row);
+            QString state = tr("Delivery unknown");
+            if (row.state=="accepted") state=tr("Accepted");
+            else if (row.state=="failed") state=tr("Not sent");
+            else if (row.state=="pending" && row.id==m_postHistoryId) state=tr("Sending");
+            auto *item = new QTreeWidgetItem(list,{row.subject,state,SettingsDialog::serverDisplayName(row.server),
+                QLocale().toString(QDateTime::fromString(row.created,Qt::ISODate).toLocalTime(),QLocale::ShortFormat)});
+            if (row.id==previous) list->setCurrentItem(item);
+        }
+        older->setEnabled(page.size()==100);
+        if (!list->currentItem()) list->setCurrentItem(list->topLevelItem(0));
+        showSelected();
+    };
+    connect(list,&QTreeWidget::currentItemChanged,&dialog,showSelected);
+    connect(older,&QPushButton::clicked,&dialog,[&] { load(true); });
+    connect(this,&MainWindow::postingHistoryChanged,&dialog,[&] { load(false); },Qt::QueuedConnection);
+    connect(save,&QPushButton::clicked,&dialog,[&] {
+        const auto row = selected();
+        const auto path = QFileDialog::getSaveFileName(&dialog,tr("Save Outgoing Source"),"post.nws",tr("News article (*.nws);;All files (*)"));
+        if (path.isEmpty()) return;
+        const auto bytes = m_database->postSource(row.id);
+        QSaveFile file(path);
+        if (bytes.isEmpty() || !file.open(QIODevice::WriteOnly) || file.write(bytes)!=bytes.size() || !file.commit())
+            QMessageBox::warning(&dialog,tr("Save Outgoing Source"),tr("Could not save the outgoing source."));
+    });
+    connect(view,&QPushButton::clicked,&dialog,&QDialog::accept);
+    load(false);
+    if (dialog.exec()!=QDialog::Accepted) return;
+    const auto row = selected();
+    if (!isValidMessageId(row.messageId) || scopeForProfile(row.server)!=row.scope) return;
+    switchProfile(row.server);
+    if (!m_client->connectionFactory()) {
+        SettingsDialog connection(this);
+        startConnection(connection);
+        if (!m_client->connectionFactory()) return;
+    }
+    openMessageId(row.messageId,true,row.groups.section(',',0,0).trimmed());
 }
 
 void MainWindow::postNextFilePart()
@@ -5755,7 +6666,7 @@ void MainWindow::postNextFilePart()
     m_activity->setRange(0, m_uploadTotal);
     m_activity->setValue(m_uploadPart - 1);
     setStatus(tr("Posting %1, part %2 of %3…").arg(filename).arg(m_uploadPart).arg(m_uploadTotal));
-    m_client->post(headers);
+    submitPost(headers);
 }
 
 void MainWindow::replyByEmail()
@@ -5773,4 +6684,176 @@ void MainWindow::replyByEmail()
     QUrlQuery query; query.addQueryItem(QStringLiteral("subject"), article.subject.startsWith(QStringLiteral("Re:"), Qt::CaseInsensitive) ? article.subject : QStringLiteral("Re: ") + article.subject); query.addQueryItem(QStringLiteral("body"), quoted);
     url.setQuery(query);
     if (!QDesktopServices::openUrl(url)) setStatus(tr("No email application is configured."));
+}
+
+ArticleHeader MainWindow::watchSelection() const
+{
+    if (m_reader->hasFocus() && isValidMessageId(m_currentArticle.header.messageId))
+        return m_currentArticle.header;
+    if (const auto *item = m_articles->currentItem(); item && m_articles->isEnabled())
+        return m_currentHeaders.value(item->data(0, Qt::UserRole).toInt());
+    return m_currentArticle.header;
+}
+
+void MainWindow::toggleWatch(const ArticleHeader &header, bool branch)
+{
+    if (!isValidMessageId(header.messageId)) { setStatus(tr("Select an article to watch its thread.")); return; }
+    const auto id = branch ? header.messageId : extractMessageIds(header.references).value(0, header.messageId);
+    auto watches = m_settings.value("reading/watchedThreads").toMap();
+    const bool removing = watches.remove(id) > 0;
+    if (!removing) watches.insert(id, header.subject.isEmpty() ? id : header.subject);
+    m_settings.setValue("reading/watchedThreads", watches);
+    setStatus(removing ? tr("Stopped watching %1.").arg(header.subject)
+                       : tr("Watching %1. Open View → Watched Threads to see replies.").arg(header.subject));
+    emit watchedHeadersChanged();
+}
+
+void MainWindow::showWatchedThreads()
+{
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Watched Threads"));
+    dialog.resize(840, 470);
+    auto *layout = new QVBoxLayout(&dialog);
+    auto *list = new QTreeWidget(&dialog);
+    list->setObjectName("watchedThreadList");
+    list->setHeaderLabels({tr("Thread / article"), tr("Status"), tr("From"), tr("Group"), tr("Server")});
+    list->header()->setStretchLastSection(false);
+    list->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+    layout->addWidget(list);
+    auto *status = new QLabel(&dialog);
+    layout->addWidget(status);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
+    auto *open = buttons->addButton(tr("Open"), QDialogButtonBox::ActionRole);
+    auto *remove = buttons->addButton(tr("Stop Watching"), QDialogButtonBox::ActionRole);
+    layout->addWidget(buttons);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    QHash<QString,QString> profiles;
+    for (int i = 0; i < m_profileSwitcher->count(); ++i) {
+        const auto profile = m_profileSwitcher->itemData(i).toString();
+        profiles.insert(scopeForProfile(profile), profile);
+    }
+    auto articleRow = [&]() -> QTreeWidgetItem * {
+        auto *item = list->currentItem();
+        return item && !item->parent() ? item->child(0) : item;
+    };
+    auto updateButtons = [&] {
+        open->setEnabled(articleRow() != nullptr);
+        remove->setEnabled(list->currentItem() != nullptr);
+    };
+    connect(list, &QTreeWidget::currentItemChanged, &dialog, updateButtons);
+    updateButtons();
+    QString selectedSource, selectedId;
+    auto openSelection = [&] {
+        if (auto *row = articleRow()) {
+            selectedId = row->data(0, Qt::UserRole).toString();
+            selectedSource = row->data(1, Qt::UserRole).toString();
+            dialog.accept();
+        }
+    };
+    connect(open, &QPushButton::clicked, &dialog, openSelection);
+    connect(list, &QTreeWidget::itemActivated, &dialog, openSelection);
+    connect(remove, &QPushButton::clicked, &dialog, [&] {
+        auto *row = list->currentItem();
+        if (!row) return;
+        if (row->parent()) row = row->parent();
+        auto watches = m_settings.value("reading/watchedThreads").toMap();
+        watches.remove(row->data(0, Qt::UserRole).toString());
+        m_settings.setValue("reading/watchedThreads", watches);
+        emit watchedHeadersChanged();
+    });
+    struct Results { QVector<Database::WatchedRow> rows; QString error; };
+    QFutureWatcher<Results> worker;
+    QTimer refresh;
+    refresh.setSingleShot(true);
+    refresh.setInterval(180);
+    bool dirty = false;
+    auto reload = [&] {
+        if (worker.isRunning()) { dirty = true; return; }
+        dirty = false;
+        status->setText(tr("Checking cached headers…"));
+        const auto keys = m_settings.value("reading/watchedThreads").toMap().keys();
+        const auto scopes = profiles.keys();
+        auto promise = std::make_shared<QPromise<Results>>();
+        promise->start();
+        worker.setFuture(promise->future());
+        QThreadPool::globalInstance()->start([promise, path = m_database->path(), keys, scopes] {
+            Results result;
+            Database db;
+            if (!keys.isEmpty() && db.connectFile(path, true, &result.error))
+                result.rows = db.watchedArticles(QSet<QString>(keys.begin(), keys.end()),
+                                                 QSet<QString>(scopes.begin(), scopes.end()), &result.error);
+            promise->addResult(result);
+            promise->finish();
+        });
+    };
+    connect(&worker, &QFutureWatcher<Results>::finished, &dialog, [&] {
+        if (dirty) { refresh.start(); return; }
+        const auto result = worker.result();
+        const auto watches = m_settings.value("reading/watchedThreads").toMap();
+        auto *selected = list->currentItem();
+        const auto selectionId = selected ? selected->data(0, Qt::UserRole).toString() : QString();
+        const auto parentId = selected && selected->parent() ? selected->parent()->data(0, Qt::UserRole).toString() : QString();
+        list->clear();
+        QHash<QString,QTreeWidgetItem *> roots;
+        QHash<QString,int> unread;
+        QTreeWidgetItem *restore = nullptr;
+        QTreeWidgetItem *firstUnread = nullptr;
+        for (auto it = watches.begin(); it != watches.end(); ++it) {
+            auto *root = new QTreeWidgetItem(list, {it.value().toString()});
+            root->setData(0, Qt::UserRole, it.key());
+            roots.insert(it.key(), root);
+            if (parentId.isEmpty() && selectionId == it.key()) restore = root;
+        }
+        for (const auto &entry : result.rows) {
+            auto *root = roots.value(entry.anchor);
+            if (!root) continue;
+            const auto profile = profiles.value(entry.source.section(':', 0, 0));
+            auto *row = new QTreeWidgetItem(root, {entry.subject, entry.read ? tr("Read") : tr("Unread"),
+                    entry.author, entry.source.section(':', 1), SettingsDialog::serverDisplayName(profile)});
+            row->setData(0, Qt::UserRole, entry.id);
+            row->setData(1, Qt::UserRole, entry.source);
+            if (!entry.read) {
+                ++unread[entry.anchor];
+                auto font = row->font(0); font.setBold(true); row->setFont(0, font);
+                if (!firstUnread) firstUnread = row;
+            }
+            if (entry.anchor == parentId && entry.id == selectionId) restore = row;
+        }
+        for (auto it = roots.begin(); it != roots.end(); ++it)
+            it.value()->setText(1, tr("%1 unread").arg(unread.value(it.key())));
+        list->setCurrentItem(restore ? restore : firstUnread ? firstUnread : list->topLevelItem(0));
+        if (auto *row = list->currentItem(); row && row->parent()) row->parent()->setExpanded(true);
+        updateButtons();
+        status->setText(!result.error.isEmpty() ? tr("Could not read the article library. %1").arg(result.error)
+            : watches.isEmpty() ? tr("Press W on an article to watch its thread.")
+            : tr("Open a thread to read its first unread article. Refresh subscribed headers to retrieve new replies."));
+    });
+    connect(this, &MainWindow::watchedHeadersChanged, &refresh, [&] { refresh.start(); });
+    connect(&refresh, &QTimer::timeout, &dialog, reload);
+    reload();
+    if (dialog.exec() != QDialog::Accepted || selectedSource.isEmpty()) return;
+    const auto profile = profiles.value(selectedSource.section(':', 0, 0));
+    const auto group = selectedSource.section(':', 1);
+    const auto index = m_profileSwitcher->findData(profile);
+    if (index < 0) return;
+    m_profileSwitcher->setCurrentIndex(index);
+    const int tab = m_readerTabs->addTab(group);
+    m_readerTabs->setTabData(tab, QVariantMap{{"group", group}, {"selected", selectedId}, {"openWatched", true}});
+    m_readerTabs->setCurrentIndex(tab);
+}
+
+QString pluginArticleText(const Article &article)
+{
+    if (article.body.isEmpty()) return {};
+    const auto headers = article.rawHeaders.join("\r\n").toUtf8();
+    const auto type = mimeBaseType(mimeHeader(headers, "Content-Type")).toLower();
+    if ((!type.isEmpty() && !type.startsWith("text/") && !type.startsWith("multipart/")) ||
+        article.body.startsWith("=ybegin ") || article.body.contains("\n=ybegin "))
+        return QObject::tr("[Binary attachment omitted]");
+    const auto parsed = parseMimeDisplay(article);
+    if (!parsed.parsed) return readableBodyText(article.body);
+    QStringList parts;
+    for (const auto &block : parsed.blocks)
+        if (!block.image) parts.append(readableBodyText(block.data));
+    return parts.join('\n');
 }

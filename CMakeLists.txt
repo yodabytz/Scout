@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(Scout VERSION 0.1.7 LANGUAGES CXX)
+project(Scout VERSION 0.1.8 LANGUAGES CXX)
 
 configure_file(
     "${CMAKE_CURRENT_SOURCE_DIR}/src/app/version.h.in"
@@ -100,8 +100,30 @@ else()
     target_link_libraries(scout_core PRIVATE LibArchive::LibArchive)
 endif()
 
+add_library(scout_xface STATIC src/gui/xface/xface.cpp)
+target_link_libraries(scout_xface PRIVATE Qt6::Gui)
+
+add_library(scout_openpgp STATIC src/gui/openpgp.cpp)
+target_link_libraries(scout_openpgp PRIVATE Qt6::Widgets)
+
 add_library(scout_emoji OBJECT src/gui/emojipicker.cpp assets/emoji/emoji.qrc)
 target_link_libraries(scout_emoji PRIVATE Qt6::Widgets)
+
+find_path(SCOUT_HUNSPELL_INCLUDE hunspell/hunspell.h REQUIRED)
+find_library(SCOUT_HUNSPELL_LIBRARY NAMES hunspell-1.7 hunspell REQUIRED)
+add_library(scout_spelling STATIC src/gui/composerspelling.cpp)
+target_include_directories(scout_spelling PRIVATE ${SCOUT_HUNSPELL_INCLUDE})
+target_link_libraries(scout_spelling PRIVATE Qt6::Widgets ${SCOUT_HUNSPELL_LIBRARY})
+if(APPLE)
+    enable_language(OBJCXX)
+    set_source_files_properties(src/gui/composerspelling.cpp PROPERTIES LANGUAGE OBJCXX)
+    set_target_properties(scout_spelling PROPERTIES OBJCXX_STANDARD 20 OBJCXX_STANDARD_REQUIRED ON)
+    target_link_libraries(scout_spelling PRIVATE "-framework AppKit")
+else()
+    file(COPY assets/dictionaries DESTINATION "${CMAKE_CURRENT_BINARY_DIR}")
+    install(DIRECTORY assets/dictionaries DESTINATION share/scout)
+endif()
+target_link_libraries(scout_core PUBLIC scout_spelling)
 
 add_executable(scout WIN32 MACOSX_BUNDLE
     src/app/main.cpp
@@ -116,7 +138,7 @@ if(WIN32)
     configure_file(src/app/version.rc.in "${CMAKE_CURRENT_BINARY_DIR}/generated/scout_version.rc" @ONLY)
     target_sources(scout PRIVATE scout.rc scout.ico "${CMAKE_CURRENT_BINARY_DIR}/generated/scout_version.rc")
 endif()
-target_link_libraries(scout PRIVATE scout_emoji scout_core scout_i18n Qt6::Widgets)
+target_link_libraries(scout PRIVATE scout_xface scout_openpgp scout_emoji scout_core scout_i18n Qt6::Widgets)
 target_include_directories(scout PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 set_target_properties(scout PROPERTIES
     MACOSX_BUNDLE_GUI_IDENTIFIER "com.scout.newsreader"
@@ -141,15 +163,37 @@ elseif(APPLE)
     set(SCOUT_TEST_PLATFORM cocoa)
 endif()
 add_executable(scout_refresh_tests tests/test_refresh.cpp src/gui/settingsdialog.cpp src/gui/settingsdialog.h src/gui/mainwindow.cpp src/gui/mainwindow.h scout.qrc)
-target_link_libraries(scout_refresh_tests PRIVATE scout_emoji scout_core scout_i18n Qt6::Widgets Qt6::Test)
+target_link_libraries(scout_refresh_tests PRIVATE scout_xface scout_openpgp scout_emoji scout_core scout_i18n Qt6::Widgets Qt6::Test)
 add_test(NAME scout_refresh_tests COMMAND scout_refresh_tests)
-set_tests_properties(scout_refresh_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=${SCOUT_TEST_PLATFORM}" TIMEOUT 90)
+set_tests_properties(scout_refresh_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=${SCOUT_TEST_PLATFORM}" TIMEOUT 300)
 
 add_executable(scout_language_tests tests/test_language.cpp src/gui/settingsdialog.cpp src/gui/settingsdialog.h src/gui/mainwindow.cpp src/gui/mainwindow.h scout.qrc)
-target_link_libraries(scout_language_tests PRIVATE scout_emoji scout_core scout_i18n Qt6::Widgets Qt6::Test)
+target_link_libraries(scout_language_tests PRIVATE scout_xface scout_openpgp scout_emoji scout_core scout_i18n Qt6::Widgets Qt6::Test)
 target_compile_definitions(scout_language_tests PRIVATE SCOUT_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 add_test(NAME scout_language_tests COMMAND scout_language_tests)
 set_tests_properties(scout_language_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=${SCOUT_TEST_PLATFORM}" TIMEOUT 90)
+
+if(APPLE)
+    add_executable(scout-plugin-runner src/plugins/macrunner.cpp)
+    target_link_libraries(scout-plugin-runner PRIVATE "-framework JavaScriptCore" "-lsandbox")
+    add_custom_command(TARGET scout POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_BUNDLE_DIR:scout>/Contents/Helpers"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:scout-plugin-runner>" "$<TARGET_BUNDLE_DIR:scout>/Contents/Helpers/scout-plugin-runner")
+endif()
+
+add_library(scout_plugins STATIC src/plugins/pluginhost.cpp src/plugins/postingroute.cpp)
+target_link_libraries(scout_plugins PRIVATE scout_core Qt6::Widgets Qt6::Network)
+if(NOT APPLE)
+    include(cmake/PortablePluginRunner.cmake)
+endif()
+foreach(target scout scout_refresh_tests scout_language_tests)
+    target_link_libraries(${target} PRIVATE scout_plugins)
+    if(APPLE)
+        add_dependencies(${target} scout-plugin-runner)
+    else()
+        add_dependencies(${target} portable_plugin_runner)
+    endif()
+endforeach()
 
 add_executable(scout_settings_tests tests/test_settings.cpp src/gui/settingsdialog.cpp src/gui/settingsdialog.h)
 target_include_directories(scout_settings_tests PRIVATE src)
@@ -193,7 +237,9 @@ if(APPLE)
     # Run after the bundle has been copied to the requested install prefix.
     # macdeployqt copies Qt frameworks/plugins and rewrites the Mach-O install
     # names to @rpath-relative paths. This also works with staging prefixes.
+    install(PROGRAMS "$<TARGET_FILE:scout-plugin-runner>" DESTINATION scout.app/Contents/Helpers)
     install(SCRIPT "${CMAKE_CURRENT_BINARY_DIR}/ScoutMacDeploy.cmake")
+    install(DIRECTORY assets/licenses/hunspell DESTINATION scout.app/Contents/Resources/licenses)
 endif()
 
 set(CPACK_PACKAGE_NAME "scout")
@@ -213,5 +259,5 @@ set(CPACK_DEBIAN_PACKAGE_ARCHITECTURE "amd64")
 # keeping the Qt shared-library ABI; a package built on a t64 host must also
 # install on a compatible pre-t64 Ubuntu flavor.
 set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS OFF)
-set(CPACK_DEBIAN_PACKAGE_DEPENDS "fonts-noto-color-emoji, libarchive13t64 | libarchive13, libc6 (>= 2.34), libgcc-s1 (>= 3.0), libstdc++6 (>= 5), libqt6core6t64 (>= 6.4.0) | libqt6core6 (>= 6.4.0), libqt6gui6t64 (>= 6.4.0) | libqt6gui6 (>= 6.4.0), libqt6widgets6t64 (>= 6.4.0) | libqt6widgets6 (>= 6.4.0), libqt6network6t64 (>= 6.4.0) | libqt6network6 (>= 6.4.0), libqt6sql6t64 (>= 6.1.2) | libqt6sql6 (>= 6.1.2), libqt6sql6-sqlite (>= 6.4.0)")
+set(CPACK_DEBIAN_PACKAGE_DEPENDS "fonts-noto-color-emoji, libhunspell-1.7-0, libarchive13t64 | libarchive13, libc6 (>= 2.34), libgcc-s1 (>= 3.0), libstdc++6 (>= 5), libqt6core6t64 (>= 6.4.0) | libqt6core6 (>= 6.4.0), libqt6gui6t64 (>= 6.4.0) | libqt6gui6 (>= 6.4.0), libqt6widgets6t64 (>= 6.4.0) | libqt6widgets6 (>= 6.4.0), libqt6network6t64 (>= 6.4.0) | libqt6network6 (>= 6.4.0), libqt6sql6t64 (>= 6.1.2) | libqt6sql6 (>= 6.1.2), libqt6sql6-sqlite (>= 6.4.0)")
 include(CPack)

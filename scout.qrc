@@ -1,4 +1,7 @@
 <RCC>
+    <qresource prefix="/licenses">
+        <file alias="compface.txt">assets/licenses/compface.txt</file>
+    </qresource>
     <qresource prefix="/icons">
         <file>scout-icon.png</file>
         <file>assets/icons/connect.png</file>

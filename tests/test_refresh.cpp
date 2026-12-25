@@ -1,7 +1,16 @@
+#include "gui/openpgp.h"
+#include "gui/settingsdialog.h"
+#include "gui/composerspelling.h"
+#include "plugins/pluginhost.h"
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QSslConfiguration>
+#include <QDockWidget>
 #include "gui/mainwindow.h"
 #include "storage/database.h"
 #include "storage/transfer.h"
 #include <QMessageBox>
+#include <QProgressDialog>
 #include <QPainter>
 #include <QStyleOptionViewItem>
 #include <QAbstractItemDelegate>
@@ -57,6 +66,17 @@
 #include <QTcpSocket>
 #include <QElapsedTimer>
 
+// When the filename editor has focus Cocoa may keep its previous text after
+// selectFile(). Drive the widget dialog as a user would before accepting it.
+static void selectFixtureFile(QFileDialog *picker, const QString &path)
+{
+    const QFileInfo file(path);
+    picker->setDirectory(file.absolutePath());
+    picker->selectFile(file.fileName());
+    if (auto *field = picker->findChild<QLineEdit *>("fileNameEdit"))
+        field->setText(file.fileName());
+}
+
 class MailCapture : public QObject {
     Q_OBJECT
 public:
@@ -97,6 +117,636 @@ private slots:
         QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, qEnvironmentVariable("SCOUT_TEST_RESUME_SETTINGS", m_settings.path()));
         QSettings().setValue("profiles/Default/server/host", "news.invalid");
     }
+    void openPgpControlsAndSignature() {
+        if (!qEnvironmentVariableIsSet("SCOUT_TEST_PGP_TEMP_HOME")) QSKIP("Requires isolated GnuPG test keyring");
+        QCOMPARE(qEnvironmentVariable("GNUPGHOME"),qEnvironmentVariable("SCOUT_TEST_PGP_TEMP_HOME"));
+        const QByteArray original = "Hello from Scout 🌈\n.example\n";
+        const QString address="scout-test@example.invalid";
+        for (bool includeKey : {false,true}) for (bool sign : {false,true}) {
+            QByteArray payload=original;
+            QString error;
+            QVERIFY2(OpenPgp::prepare(nullptr,payload,{},address,includeKey,sign,&error),qPrintable(error));
+            QCOMPARE(payload.contains("-----BEGIN PGP PUBLIC KEY BLOCK-----"),includeKey);
+            QCOMPARE(OpenPgp::isClearSigned(payload),sign);
+            const auto shown = OpenPgp::displayText(QString::fromUtf8(payload),true);
+            if (sign && includeKey) QVERIFY(shown.contains("\n-----BEGIN PGP PUBLIC KEY BLOCK-----"));
+            else QCOMPARE(shown.toUtf8(),payload);
+            const auto hidden = OpenPgp::displayText(shown,false);
+            QCOMPARE(hidden.contains("[OpenPGP public key hidden]"),includeKey);
+            QVERIFY(!hidden.contains("-----BEGIN PGP PUBLIC KEY BLOCK-----"));
+            QVERIFY(hidden.contains("Hello from Scout 🌈"));
+            if (sign) {
+                QByteArray verified;
+                QVERIFY(OpenPgp::verify(nullptr,payload,&verified).startsWith("Valid signature"));
+                QVERIFY(verified.contains(original.trimmed()));
+                payload.replace("Hello from Scout","Edited article");
+                QVERIFY(!OpenPgp::verify(nullptr,payload,&verified).startsWith("Valid signature"));
+                QVERIFY(verified.isEmpty());
+            }
+        }
+    }
+
+    void signedPostPreviewRoundTrip() {
+        if (!qEnvironmentVariableIsSet("SCOUT_TEST_PGP_TEMP_HOME")) QSKIP("Requires isolated GnuPG test keyring");
+        QCOMPARE(qEnvironmentVariable("GNUPGHOME"),qEnvironmentVariable("SCOUT_TEST_PGP_TEMP_HOME"));
+        const auto oldApp = QCoreApplication::applicationName();
+        QCoreApplication::setApplicationName(oldApp + "-pgp-preview");
+        const auto reset = qScopeGuard([&]{QCoreApplication::setApplicationName(oldApp);});
+        QSettings().setValue("profiles/Default/profile/from","scout-test@example.invalid");
+        QSettings().setValue("writing/includePgpKey",true);
+        MainWindow window;
+        QByteArray preview;
+        int phase=0;
+        QTimer drive;
+        connect(&drive,&QTimer::timeout,&window,[&] {
+            auto *dialog=qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            if (!dialog) return;
+            if (phase==0 && dialog->windowTitle().startsWith("Compose Usenet Post")) {
+                for (auto *action : dialog->findChildren<QAction *>())
+                    if (action->text()=="Sign article body") action->setChecked(true);
+                for (auto *button : dialog->findChildren<QPushButton *>())
+                    if (button->text()=="Preview source…") { ++phase; QTimer::singleShot(0,button,&QPushButton::click); break; }
+            } else if (phase==1 && dialog->windowTitle()=="Outgoing article source") {
+                preview=dialog->findChild<QPlainTextEdit *>()->toPlainText().toUtf8();
+                ++phase; dialog->reject();
+            } else if (phase==2 && dialog->windowTitle().startsWith("Compose Usenet Post")) dialog->reject();
+        });
+        QTimer stop;
+        connect(&stop,&QTimer::timeout,&window,[]{ if (auto *w=QApplication::activeModalWidget()) w->close(); });
+        stop.start(10000); drive.start(20);
+        window.composePost("test.pgp","Signing preview","🌈\n.period");
+        QVERIFY(preview.contains("charset=UTF-8")); QVERIFY(preview.contains("\n..period"));
+        const int split=preview.indexOf("\n\n"); QVERIFY(split>0);
+        auto payload=preview.mid(split+2); payload.replace("\n..","\n.");
+        QByteArray verified;
+        QVERIFY(OpenPgp::verify(nullptr,payload,&verified).startsWith("Valid signature"));
+        QVERIFY(verified.contains("🌈\n.period")); QVERIFY(verified.contains("BEGIN PGP PUBLIC KEY BLOCK"));
+    }
+
+    void publicKeyOptOutPersists() {
+        const auto app = QCoreApplication::applicationName();
+        QCoreApplication::setApplicationName(app + "-pgp-opt-out");
+        const auto reset = qScopeGuard([&] { QCoreApplication::setApplicationName(app); });
+        QSettings settings;
+        settings.setValue("writing/includePgpKey", true);
+        const auto hash = QCryptographicHash::hash("Default\ntest.pgp\nLegacy\n", QCryptographicHash::Sha256).toHex();
+        const QString legacy = "drafts/" + QString::fromLatin1(hash) + "/";
+        settings.setValue(legacy + "hasContent", true);
+        settings.setValue(legacy + "includePgpKey", true);
+        auto check = [&](const QString &subject, bool expected, bool change) {
+            MainWindow window;
+            bool visited = false;
+            QTimer::singleShot(0, &window, [&] {
+                auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+                QVERIFY(dialog);
+                const auto close = qScopeGuard([&] { dialog->reject(); });
+                for (auto *action : dialog->findChildren<QAction *>()) {
+                    if (action->text() == "Sign article body") QVERIFY(!action->isChecked());
+                    if (action->text() != "Include my public key") continue;
+                    visited = true;
+                    QCOMPARE(action->isChecked(), expected);
+                    if (change) action->trigger();
+                }
+            });
+            window.composePost("test.pgp", subject, "Fixture");
+            QVERIFY(visited);
+        };
+        settings.setValue("profiles/Default/postingIdentity", "Personal");
+        check("First", true, true);
+        QVERIFY(settings.value("writing/includePgpKey").toBool());
+        QCOMPARE(settings.value("profiles/Personal/profile/publicKeyInPosts").toString(), QString("omit"));
+        check("First", false, false);
+        check("Legacy", false, false);
+        check("Once", false, true);
+        check("Once", true, false);
+        check("New", true, false);
+        settings.setValue("activeProfile", "SecondServer");
+        settings.setValue("profiles/SecondServer/postingIdentity", "Personal");
+        check("Shared profile", true, true);
+        settings.setValue("profiles/SecondServer/postingIdentity", "Work");
+        check("Other profile", true, false);
+        settings.setValue("activeProfile", "Default");
+        check("Shared opt-out", false, false);
+    }
+    void openPgpSettingsAreIndependent() {
+        const auto reset = qScopeGuard([] {
+            QSettings().remove("writing/includePgpKey");
+            QSettings().remove("reading/showPgpKeys");
+        });
+        auto checkbox = [](QDialog &dialog,const QString &text) -> QCheckBox * {
+            for (auto *box : dialog.findChildren<QCheckBox *>()) if (box->text()==text) return box;
+            return nullptr;
+        };
+        for (bool posting : {false,true}) for (bool reading : {false,true}) {
+            QSettings().setValue("writing/includePgpKey",posting);
+            QSettings().setValue("reading/showPgpKeys",reading);
+            SettingsDialog settings;
+            auto *include=checkbox(settings,"Include my OpenPGP public key by default when posting");
+            auto *show=checkbox(settings,"Show OpenPGP public key blocks in articles");
+            QVERIFY(include && show); QCOMPARE(include->isChecked(),posting); QCOMPARE(show->isChecked(),reading);
+            MainWindow window;
+            Article article; article.header.subject="PGP test";
+            article.body="Intro\n-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nYWJj\n-----END PGP PUBLIC KEY BLOCK-----\nOutro";
+            window.renderArticleInto(article,window.m_articleMeta,window.m_reader);
+            QCOMPARE(window.m_reader->toPlainText().contains("YWJj"),reading);
+            QVERIFY(window.m_reader->toPlainText().contains("Outro"));
+            bool found=false;
+            QTimer::singleShot(100,&window,[&] {
+                auto *dlg=qobject_cast<QDialog *>(QApplication::activeModalWidget());
+                if (!dlg) return;
+                const auto close=qScopeGuard([&]{dlg->reject();});
+                for (auto *action : dlg->findChildren<QAction *>())
+                    if (action->text()=="Include my public key") { found=true; QCOMPARE(action->isChecked(),posting); }
+            });
+            window.composePost("test.pgp",QString("Case %1-%2").arg(posting).arg(reading),"Test body");
+            QVERIFY(found);
+        }
+    }
+    void ghostPostRoute() {
+        const auto previous = QCoreApplication::applicationName();
+        QCoreApplication::setApplicationName(previous + "-ghostpost");
+        const auto restoreApp = qScopeGuard([&]{ QCoreApplication::setApplicationName(previous); });
+        QTemporaryDir dir;
+        QProcess peer;
+        peer.start(qEnvironmentVariable("SCOUT_TEST_PYTHON", "python3"), {QFINDTESTDATA("ghostpost_server.py"), dir.path()});
+        const auto stop = qScopeGuard([&]{ peer.kill(); peer.waitForFinished(); });
+        QVERIFY(peer.waitForReadyRead(10000));
+        const int port = peer.readLine().trimmed().toInt();
+        QVERIFY(port > 0);
+        const auto original = QSslConfiguration::defaultConfiguration();
+        auto trusted = original;
+        trusted.addCaCertificates(dir.filePath("cert.pem"));
+        QSslConfiguration::setDefaultConfiguration(trusted);
+        const auto restoreTrust = qScopeGuard([&]{ QSslConfiguration::setDefaultConfiguration(original); });
+        auto package = QFile(QFINDTESTDATA("../plugins/GhostPost.scout-plugin"));
+        QVERIFY(package.open(QIODevice::ReadOnly));
+        auto manifest = QJsonDocument::fromJson(package.readAll()).object();
+        QVERIFY(PluginHost::validate(manifest).isEmpty());
+        QCOMPARE(manifest.value("server").toString(), QString("nntps://news.mixmin.net:563"));
+        manifest["server"] = QString("nntps://127.0.0.1:%1").arg(port);
+        QSettings settings;
+        settings.setValue("profiles/Default/profile/from", "private@example.invalid");
+        settings.setValue("profiles/Default/profile/signature", "Signature fixture");
+        settings.setValue("writing/includePgpKey", true);
+        settings.setValue("profiles/Default/proxy/type","http");
+        settings.setValue("profiles/Default/proxy/host","127.0.0.1");
+        settings.setValue("profiles/Default/proxy/port",port);
+        MainWindow window;
+        QTemporaryDir pluginDir;
+        window.m_plugins->directory = pluginDir.path();
+        QString error;
+        QVERIFY2(window.m_plugins->store(manifest, true, &error), qPrintable(error));
+        const QString id = manifest["id"].toString();
+        for (const auto &method : QStringList{"direct","http","socks5","inherit","blocked","declined","uncertain"}) {
+            QFile::remove(dir.filePath("received.json"));
+            const bool rejected = method == "declined" || method == "uncertain";
+            const bool failure = rejected || method == "blocked";
+            int step = 0;
+            QTimer drive;
+            connect(&drive,&QTimer::timeout,&window,[&] {
+                auto *dlg = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+                if (!dlg) return;
+                if (step == 0 && dlg->windowTitle().startsWith("Compose Usenet Post")) {
+                    auto *route = dlg->findChild<QPushButton *>("postingRouteButton");
+                    QVERIFY(route); ++step;
+                    QTimer::singleShot(0,route,&QPushButton::click);
+                } else if (step == 1 && dlg->objectName() == "postingRouteReview") {
+                    auto *alias = dlg->findChild<QLineEdit *>("routeAlias");
+                    auto *proxy = dlg->findChild<QComboBox *>("routeProxy");
+                    auto *send = dlg->findChild<QPushButton *>("routeSend");
+                    auto *source = dlg->findChild<QPlainTextEdit *>("routeSource");
+                    QVERIFY(alias && proxy && send && source);
+                    QVERIFY(dlg->findChild<QLabel *>("routeLogo"));
+                    if (method == "direct") QCOMPARE(alias->text(), QString("Nomen Nescio <nobody@invalid.invalid>"));
+                    alias->setText("private@example.invalid");
+                    QVERIFY(!send->isEnabled());
+                    if (method == "direct") alias->clear();
+                    else alias->setText("GhostFixture");
+                    proxy->setCurrentIndex(proxy->findData(method == "blocked" ? "socks5" : rejected ? "direct" : method));
+                    dlg->findChild<QLineEdit *>("routeProxyHost")->setText("127.0.0.1");
+                    dlg->findChild<QSpinBox *>("routeProxyPort")->setValue(method == "blocked" ? 1 : port);
+                    QVERIFY(send->isEnabled());
+                    if (method=="direct" && qEnvironmentVariableIsSet("SCOUT_ROUTE_SCREENSHOT"))
+                        dlg->grab().save(qEnvironmentVariable("SCOUT_ROUTE_SCREENSHOT"));
+                    ++step; send->click();
+                } else if (step==2 && failure && dlg->objectName()=="postingRouteReview" &&
+                           dlg->findChild<QLabel *>("routeStatus")->text().startsWith(
+                               method=="blocked" ? "Connection failed" : method=="declined" ? "Server declined" : "Delivery unconfirmed")) {
+                    ++step; dlg->reject();
+                } else if (step==3 && dlg->windowTitle().startsWith("Compose Usenet Post")) {
+                    ++step; dlg->reject();
+                }
+            });
+            QTimer watchdog;
+            connect(&watchdog,&QTimer::timeout,&window,[]{ if (auto *w=QApplication::activeModalWidget()) w->close(); });
+            watchdog.start(8000); drive.start(15);
+            window.composePost("alt.test", method=="declined" ? "Decline fixture" : method=="uncertain" ? "Disconnect fixture" : "Review fixture", "Hello 🌈\n.leading dot", "<secret@private.invalid>", "<old@private.invalid>");
+            QCOMPARE(step, failure ? 4 : 2);
+            QFile received(dir.filePath("received.json"));
+            if (method=="blocked") { QVERIFY(!received.exists()); continue; }
+            QVERIFY(received.open(QIODevice::ReadOnly));
+            const auto record = QJsonDocument::fromJson(received.readAll()).object();
+            QCOMPARE(record["route"].toString(), method=="inherit" ? QString("http") : rejected ? QString("direct") : method);
+            const auto source = record["wire"].toString();
+            const auto head = source.section("\r\n\r\n",0,0);
+            QStringList fields;
+            for (const auto &line : head.split("\r\n")) fields << line.section(':',0,0);
+            QCOMPARE(fields, QStringList({"From","Newsgroups","Subject","Date","MIME-Version","Content-Type","Content-Transfer-Encoding"}));
+            QVERIFY(source.startsWith(method == "direct" ? "From: Nomen Nescio <nobody@invalid.invalid>\r\n" : "From: GhostFixture@invalid.invalid\r\n"));
+            QVERIFY(source.contains("Hello 🌈\r\n..leading dot"));
+            QVERIFY(!source.contains("private") && !source.contains("Signature fixture") && !source.contains("Scout"));
+            if (!failure) QCOMPARE(window.m_tasks->item(window.m_tasks->rowCount()-1,1)->text(),QString("Accepted by server"));
+            else {
+                const auto keys = settings.allKeys().filter(QRegularExpression("^drafts/.*/unconfirmedRoute$"));
+                QCOMPARE(keys.size(), method=="uncertain" ? 1 : 0);
+            }
+        }
+        QVERIFY(window.m_plugins->store(manifest,false,&error));
+        QVERIFY(window.m_plugins->postingRoutes().isEmpty());
+        QVERIFY(window.m_plugins->remove(id,&error));
+    }
+    void pluginLifecycleAndExport() {
+        MainWindow window;
+        window.show();
+        auto *host = window.m_plugins;
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        host->directory = directory.path();
+        QJsonObject fixtureCommand{{"id","inspect"},{"label","Inspect Test Data"},{"input","thread"},{"output","export"}};
+        QJsonObject m{{"api",1},{"id","test.contract"},{"name","Contract Fixture"},{"version","1"},
+            {"commands",QJsonArray{fixtureCommand}},{"script","function run(x){return {text:JSON.stringify(x.context)};}"}};
+        QVERIFY(host->entries.isEmpty());
+        const auto builtIns = host->articleMenu->actions();
+        QVERIFY(!builtIns.isEmpty());
+        QCOMPARE(host->articleMenu->title(), MainWindow::tr("Article"));
+        for (auto *action : window.menuBar()->actions()) QVERIFY(action->text() != "Plugins");
+        const auto id = m["id"].toString();
+        QString error;
+        QVERIFY2(host->store(m,true,&error),qPrintable(error));
+        const QString group = "test.plugins";
+        auto rows = headers(2, "plugin");
+        rows[1].references = rows[0].messageId;
+        QVERIFY(window.m_database->saveHeaders(window.databaseGroup(group),rows));
+        QVERIFY(window.m_database->saveBody(rows[0].messageId,"root content"));
+        window.m_currentGroup=group; window.m_userSelectedGroup=true;
+        window.renderCachedTabList({{"selected",rows[1].messageId}});
+        QTRY_VERIFY(window.m_articles->currentItem());
+        const bool nativeDisabled = qApp->testAttribute(Qt::AA_DontUseNativeDialogs);
+        qApp->setAttribute(Qt::AA_DontUseNativeDialogs,true);
+        const auto restore = qScopeGuard([&]{qApp->setAttribute(Qt::AA_DontUseNativeDialogs,nativeDisabled);});
+        host->articleMenu->actions().last()->trigger();
+        QTRY_VERIFY_WITH_TIMEOUT(window.findChild<QFileDialog *>(), 20000);
+        const auto path = directory.filePath("context.json");
+        auto *save = window.findChild<QFileDialog *>();
+        save->setDirectory(directory.path());
+        auto *filename = save->findChild<QLineEdit *>("fileNameEdit");
+        QVERIFY(filename);
+        filename->setText("context.json");
+        QCOMPARE(save->selectedFiles().first(), path);
+        QMetaObject::invokeMethod(save,"accept");
+        QTRY_VERIFY_WITH_TIMEOUT(!host->jobs.contains(id), 20000);
+        QCOMPARE(window.m_tasks->item(window.m_tasks->rowCount()-1,1)->text(),"Complete");
+        QFile out(path); QVERIFY(out.open(QIODevice::ReadOnly)); const auto data=QJsonDocument::fromJson(out.readAll()).object().value("articles").toArray();
+        QCOMPARE(data.size(),2);
+        QCOMPARE(data.at(0).toObject().value("id").toString(),rows[0].messageId);
+        QCOMPARE(data.at(0).toObject().value("text").toString(),"root content");
+        QCOMPARE(data.at(1).toObject().value("id").toString(),rows[1].messageId);
+        QVERIFY(!data.at(1).toObject().value("cached").toBool());
+
+        QJsonObject command{{"id","inspect"},{"label","Inspect Selection"},{"input","none"},{"output","panel"},{"toolbar",true}};
+        m["version"]="2"; m["commands"]=QJsonArray{command};
+        m["script"]="function run(x){progress(50);return {text:'updated '+x.command};}";
+        QVERIFY(host->store(m,true,&error));
+        QCOMPARE(host->articleMenu->actions().last()->text(),"Inspect Selection");
+        QCOMPARE(host->toolbarActions.size(),1);
+        host->toolbarActions.first()->trigger();
+        QTRY_VERIFY_WITH_TIMEOUT(host->panels.value(id), 20000);
+        QCOMPARE(host->panels[id]->findChild<QPlainTextEdit *>()->toPlainText(),"updated inspect");
+        QVERIFY(host->store(m,false,&error));
+        QCOMPARE(host->articleMenu->actions(), builtIns);
+        QVERIFY(!host->panels.contains(id)); QVERIFY(host->toolbarActions.isEmpty());
+        QVERIFY(host->store(m,true,&error));
+        m["api"]=99; QVERIFY(!host->store(m,true,&error)); m["api"]=1;
+        QCOMPARE(host->entries[id].manifest["version"].toString(),"2");
+
+        m["script"]="function run(x){return {request:'{}'};}";
+        QVERIFY(host->store(m,true,&error)); host->dispatch(id,command,nullptr);
+        QTRY_VERIFY_WITH_TIMEOUT(!host->jobs.contains(id), 20000);
+        QCOMPARE(window.m_tasks->item(window.m_tasks->rowCount()-1,1)->text(),"Failed");
+        m["script"]="function run(x){while(true){} }";
+        QVERIFY(host->store(m,true,&error)); host->dispatch(id,command,nullptr);
+        QVERIFY(host->jobs.contains(id));
+        QVERIFY(host->remove(id,&error)); QVERIFY(!host->jobs.contains(id));
+        QVERIFY(!QFileInfo::exists(directory.filePath(id+".scout-plugin")));
+        QCOMPARE(window.m_tasks->item(window.m_tasks->rowCount()-1,1)->text(),"Cancelled");
+    }
+
+    void pluginManagerHotInstall_data() {
+        QTest::addColumn<QString>("packageName");
+        QTest::addColumn<QString>("id");
+        QTest::newRow("scripted") << QString() << QString("test.manager");
+        QTest::newRow("GhostPost") << QString("GhostPost") << QString("org.cerberix.ghostpost");
+        QTest::newRow("Followup Scout") << QString("FollowupScout") << QString("org.cerberix.followup-scout");
+    }
+    void pluginManagerHotInstall() {
+        QFETCH(QString, packageName);
+        QFETCH(QString, id);
+        const auto previous = QCoreApplication::applicationName();
+        QCoreApplication::setApplicationName(previous + "-plugin-manager");
+        const auto reset = qScopeGuard([&]{QCoreApplication::setApplicationName(previous);});
+        MainWindow window; window.show();
+        auto *host = window.m_plugins;
+        QTemporaryDir dir;
+        host->directory = dir.path();
+        const auto file = dir.filePath("sample.scout-plugin");
+        if (!packageName.isEmpty()) {
+            const auto relative = QString("../plugins/%1.scout-plugin").arg(packageName).toUtf8();
+            QVERIFY(QFile::copy(QTest::qFindTestData(relative.constData(), __FILE__, __LINE__), file));
+        } else {
+            QFile fixture(file);
+            QVERIFY(fixture.open(QIODevice::WriteOnly));
+            fixture.write(R"({"api":1,"id":"test.manager","name":"Manager Fixture","version":"1","commands":[{"id":"noop","label":"Test","input":"none","output":"panel"}],"script":"function run(){return {text:''};}"})");
+            fixture.close();
+        }
+        const bool systemDialogs = qApp->testAttribute(Qt::AA_DontUseNativeDialogs);
+        const auto restore = qScopeGuard([&]{qApp->setAttribute(Qt::AA_DontUseNativeDialogs,systemDialogs);});
+        qApp->setAttribute(Qt::AA_DontUseNativeDialogs);
+        int step = 0;
+        QString lastWidget;
+        QAction *preferences = nullptr;
+        for (auto *action : window.findChildren<QAction *>())
+            if (action->menuRole() == QAction::PreferencesRole) preferences = action;
+        QVERIFY(preferences);
+        QCOMPARE(preferences->shortcut(), QKeySequence("Ctrl+,"));
+        QTimer drive;
+        connect(&drive,&QTimer::timeout,&window,[&] {
+            auto *active = QApplication::activeModalWidget();
+            if (!active) return;
+            lastWidget = QString::fromLatin1(active->metaObject()->className()) + " " + active->windowTitle();
+            if (active->windowTitle() == "Scout Settings") {
+                if (step == 8) { active->close(); return; }
+                if (step != 0) return;
+                for (auto *sections : active->findChildren<QListWidget *>()) {
+                    const auto hits = sections->findItems("Plugins",Qt::MatchExactly);
+                    if (!hits.isEmpty()) sections->setCurrentItem(hits.first());
+                }
+                for (auto *button : active->findChildren<QPushButton *>())
+                    if (button->isVisible() && button->text() == "Manage Plugins…")
+                        QTimer::singleShot(0,button,&QPushButton::click);
+                return;
+            }
+            if (step == 1) {
+                if (auto *picker = qobject_cast<QFileDialog *>(active)) {
+                    picker->setDirectory(dir.path());
+                    auto *field = picker->findChild<QLineEdit *>("fileNameEdit");
+                    if (!field) return;
+                    field->setText(file);
+                    ++step; QMetaObject::invokeMethod(picker,"accept");
+                }
+                return;
+            }
+            if (step == 2 || step == 6) {
+                if (auto *prompt = qobject_cast<QMessageBox *>(active)) {
+                    auto *button = prompt->button(step == 2 ? QMessageBox::Ok : QMessageBox::Yes);
+                    if (button) { ++step; button->click(); }
+                }
+                return;
+            }
+            if (active->windowTitle() != "Scout Plugins") return;
+            if (step == 7 && !host->entries.contains(id)) { ++step; active->close(); return; }
+            const auto entry = host->entries.value(id);
+            const QString button = step == 0 ? "Install or Update…" : step == 3 && entry.enabled ? "Disable" :
+                    step == 4 && !entry.enabled ? "Enable" : step == 5 && entry.enabled ? "Remove" : "";
+            for (auto *b : active->findChildren<QPushButton *>()) if (b->text()==button) {
+                ++step; QTimer::singleShot(0,b,&QPushButton::click); break;
+            }
+        });
+        QTimer timeout;
+        timeout.setInterval(10000);
+        connect(&timeout,&QTimer::timeout,&window,[] {
+            if (auto *active = QApplication::activeModalWidget()) active->close();
+        });
+        timeout.start(); drive.start(20); preferences->trigger();
+        QVERIFY2(step == 8, qPrintable(QString("at step %1, active widget %2").arg(step).arg(lastWidget)));
+    }
+    void pluginEventsDraftAndPersistence() {
+        const auto previous = QCoreApplication::applicationName();
+        QCoreApplication::setApplicationName(previous + "-plugins");
+        const auto reset = qScopeGuard([&]{QCoreApplication::setApplicationName(previous);});
+        const QString id = "test.draft";
+        QJsonObject event{{"id","draft"},{"label","Draft Info"},{"input","selection"},{"output","panel"},{"event","draftOpened"}};
+        QJsonObject edit{{"id","upper"},{"label","Uppercase"},{"input","selection"},{"output","replace"}};
+        QJsonObject manifest{{"api",1},{"id",id},{"version","1"},{"name","Draft Tools"},
+            {"commands",QJsonArray{event,edit}},{"script","function run(x){return {text:x.command==='draft'?x.event:x.selection.toUpperCase()};}"}};
+        QString error;
+        { MainWindow first; QVERIFY(first.m_plugins->store(manifest,true,&error)); }
+        MainWindow window;
+        auto *host=window.m_plugins; QVERIFY(host->entries.value(id).enabled);
+        QTextEdit editor;
+        QToolBar bar;
+        editor.setPlainText("hello Scout"); editor.selectAll(); host->composerOpened(&editor,&bar);
+        QTRY_VERIFY_WITH_TIMEOUT(host->panels.value(id), 20000);
+        QCOMPARE(host->panels[id]->findChild<QPlainTextEdit *>()->toPlainText(),"draftOpened");
+        host->dispatch(id,edit,&editor);
+        QTRY_VERIFY_WITH_TIMEOUT(editor.findChild<QMessageBox *>(), 20000);
+        auto *box=editor.findChild<QMessageBox *>(); box->button(QMessageBox::Ok)->click();
+        QCOMPARE(editor.toPlainText(),"HELLO SCOUT"); editor.undo(); QCOMPARE(editor.toPlainText(),"hello Scout");
+        QVERIFY(host->store(manifest,false,&error));
+        QVERIFY(host->remove(id,&error));
+    }
+    void composerSpelling_data() {
+        QTest::addColumn<QString>("dictionary");
+        QTest::newRow("default dictionary") << QString();
+        const QString path = qEnvironmentVariable("SCOUT_TEST_SPELLING_DICTIONARY");
+        if (!path.isEmpty()) QTest::newRow("installed Hunspell dictionary") << path;
+    }
+    void personalSpelling_data() { composerSpelling_data(); }
+    void personalSpelling() {
+        QFETCH(QString, dictionary);
+        QSettings settings;
+        settings.setValue("writing/dictionaryPath", dictionary);
+        const QString draftPrefix = "drafts/personal-spelling-test/";
+        const auto cleanup = qScopeGuard([&] {
+            settings.remove("writing/dictionaryPath");
+            settings.remove("writing/personalWords");
+            settings.remove(draftPrefix);
+        });
+        const QString draft = "Zzqkrillix zzqkrillix\nZzqfenwix";
+        {
+            QTextEdit edit;
+            QAction check;
+            installComposerSpelling(&edit, &check, draftPrefix);
+            edit.setPlainText(draft);
+            edit.show();
+            const auto first = edit.document()->firstBlock();
+            QTRY_COMPARE(first.layout()->formats().size(), 2);
+            for (const auto &label : {QString("Learn Word"), QString("Ignore for This Draft")}) {
+                edit.moveCursor(QTextCursor::Start);
+                check.trigger();
+                auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+                QVERIFY(menu);
+                QAction *choice = nullptr;
+                for (auto *action : menu->actions())
+                    if (action->text() == label) choice = action;
+                QVERIFY(choice);
+                choice->trigger();
+                menu->close();
+                QVERIFY(first.layout()->formats().isEmpty());
+                QCOMPARE(edit.toPlainText(), draft);
+            }
+            QVERIFY(first.next().layout()->formats().isEmpty());
+        }
+        QCOMPARE(settings.value("writing/personalWords").toStringList(), QStringList{"Zzqkrillix"});
+        QCOMPARE(settings.value("writing/dictionaryPath").toString(), dictionary);
+        for (bool recover : {true, false}) {
+            QTextEdit edit;
+            QAction check;
+            installComposerSpelling(&edit, &check, recover ? draftPrefix : "drafts/other/");
+            edit.setPlainText(draft + "\nspeling");
+            const auto first = edit.document()->firstBlock();
+            QTRY_COMPARE(edit.document()->lastBlock().layout()->formats().size(), 1);
+            QVERIFY(first.layout()->formats().isEmpty());
+            QCOMPARE(first.next().layout()->formats().size(), recover ? 0 : 1);
+        }
+    }
+    void composerSpelling() {
+        QFETCH(QString, dictionary);
+        QSettings settings;
+        settings.setValue("writing/dictionaryPath", dictionary);
+        const auto cleanup = qScopeGuard([&] { settings.remove("writing/dictionaryPath"); });
+        QTextEdit edit;
+        QAction check;
+        installComposerSpelling(&edit, &check);
+        const QString draft = QStringLiteral("🐈 reading walked cats speling https://speling.invalid\n> speling\n-- \nspeling");
+        edit.setPlainText(draft);
+        edit.show();
+        const auto first = edit.document()->firstBlock();
+        QTRY_COMPARE(first.layout()->formats().size(), 1);
+        const auto mark = first.layout()->formats().first();
+        QCOMPARE(mark.start, draft.indexOf("speling"));
+        QCOMPARE(mark.length, 7);
+        QVERIFY(first.next().layout()->formats().isEmpty());
+        QVERIFY(edit.document()->lastBlock().layout()->formats().isEmpty());
+        QTextCursor cursor(first);
+        cursor.setPosition(mark.start + 2);
+        for (bool fromToolbar : {false, true}) {
+            if (fromToolbar) check.trigger();
+            else edit.customContextMenuRequested(edit.cursorRect(cursor).center());
+            auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+            QVERIFY(menu);
+            QAction *correction = nullptr;
+            for (auto *action : menu->actions())
+                if (action->text() == "spelling") correction = action;
+            QVERIFY(correction);
+            correction->trigger();
+            menu->close();
+            QString expected = draft;
+            expected.replace(mark.start, mark.length, "spelling");
+            QCOMPARE(edit.toPlainText(), expected);
+            edit.undo();
+            QCOMPARE(edit.toPlainText(), draft);
+            edit.setTextCursor(cursor);
+        }
+    }
+    void watchedBranchResumesAcrossServers() {
+        const auto previousApp = QCoreApplication::applicationName();
+        QCoreApplication::setApplicationName(previousApp + "-watch-resume");
+        const auto reset = qScopeGuard([&] { QCoreApplication::setApplicationName(previousApp); });
+        QSettings().setValue("profileNames", QStringList{"Default", "Second"});
+        auto rows = headers(3, "watch-resume");
+        rows[1].references = rows[0].messageId;
+        rows[2].references = rows[0].messageId + " " + rows[1].messageId;
+        {
+            MainWindow original;
+            QVERIFY(original.m_database->saveHeaders(original.databaseGroup("test.first"), {rows[0], rows[1]}));
+            QVERIFY(original.m_database->markGroupRead(original.databaseGroup("test.first")));
+            original.toggleWatch(rows[1], true);
+        }
+        MainWindow reopened;
+        const auto scope = reopened.scopeForProfile("Second") + ":test.second";
+        int phase = 0;
+        QTimer inspect;
+        connect(&inspect, &QTimer::timeout, &reopened, [&] {
+            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            auto *tree = dialog ? dialog->findChild<QTreeWidget *>("watchedThreadList") : nullptr;
+            if (!tree || !tree->topLevelItemCount()) return;
+            auto *root = tree->topLevelItem(0);
+            if (phase == 0 && root->childCount() == 1 && root->text(1) == "0 unread") {
+                ++phase;
+                if (!reopened.m_database->saveHeaders(scope, {rows[2]}) ||
+                    !reopened.m_database->saveBody(rows[2].messageId, "new on second server") ||
+                    !reopened.m_database->saveRawHeaders(scope, rows[2].number, {"From: second@example.invalid"})) {
+                    dialog->reject();
+                    return;
+                }
+                emit reopened.watchedHeadersChanged();
+            } else if (phase == 1 && root->childCount() == 2 && root->text(1) == "1 unread") {
+                ++phase;
+                tree->setCurrentItem(root);
+                tree->itemActivated(root, 0);
+            }
+        });
+        inspect.start(20);
+        QTimer::singleShot(6000, &reopened, [] {
+            if (auto *dlg = qobject_cast<QDialog *>(QApplication::activeModalWidget())) dlg->reject();
+        });
+        reopened.showWatchedThreads();
+        QCOMPARE(phase, 2);
+        QTRY_COMPARE(reopened.m_currentArticle.body, QByteArray("new on second server"));
+        QCOMPARE(reopened.m_profileSwitcher->currentData().toString(), "Second");
+        QCOMPARE(reopened.m_currentGroup, "test.second");
+        QCOMPARE(reopened.m_database->unreadCount(scope), 0);
+    }
+
+    void watchedThreadOpensFirstUnread() {
+        MainWindow window;
+        auto *db = window.m_database;
+        auto rows = headers(2, "watch-ui");
+        rows[1].references = rows[0].messageId;
+        const QString group = "test.watch.ui";
+        const QString scoped = window.databaseGroup(group);
+        QVERIFY(db->saveHeaders(scoped, rows));
+        QVERIFY(db->markArticleRead(scoped, rows[0].number));
+        QVERIFY(db->saveRawHeaders(scoped, rows[1].number, {"From: reader@test.invalid"}));
+        QVERIFY(db->saveBody(rows[1].messageId, "watched reply"));
+        window.m_currentGroup = group;
+        window.m_userSelectedGroup = true;
+        window.renderCachedTabList({{"selected", rows[1].messageId}});
+        QTRY_VERIFY(window.m_articles->currentItem());
+        window.show();
+        window.activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(&window));
+        window.m_articles->setFocus();
+        QTRY_VERIFY(window.m_articles->hasFocus());
+        QTRY_COMPARE(window.watchSelection().messageId, rows[1].messageId);
+        QTest::keyClick(window.m_articles, Qt::Key_W);
+        QTRY_VERIFY(QSettings().value("reading/watchedThreads").toMap().contains(rows[0].messageId));
+        bool opened = false;
+        QTimer poll;
+        connect(&poll, &QTimer::timeout, &window, [&] {
+            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            auto *tree = dialog ? dialog->findChild<QTreeWidget *>("watchedThreadList") : nullptr;
+            if (!tree || !tree->topLevelItemCount()) return;
+            auto *root = tree->topLevelItem(0);
+            if (root->childCount() != 2 || root->text(1) != "1 unread") { dialog->reject(); return; }
+            tree->setCurrentItem(root);
+            opened = true;
+            tree->itemActivated(root, 0);
+        });
+        poll.start(20);
+        QTimer::singleShot(6000, &window, [] {
+            if (auto *dlg = qobject_cast<QDialog *>(QApplication::activeModalWidget())) dlg->reject();
+        });
+        window.showWatchedThreads();
+        poll.stop();
+        QVERIFY(opened);
+        QTRY_COMPARE(window.m_currentArticle.body, QByteArray("watched reply"));
+        QCOMPARE(db->unreadCount(scoped), 0);
+        window.toggleWatch(rows[1], false);
+        QVERIFY(!QSettings().value("reading/watchedThreads").toMap().contains(rows[0].messageId));
+    }
+
+
     void exportCurrentWorkspaceFromMenu() {
         const auto app = QCoreApplication::applicationName();
         QCoreApplication::setApplicationName(app + "-transfer");
@@ -120,7 +770,7 @@ private slots:
             if (auto *msg = qobject_cast<QMessageBox *>(active)) { msg->accept(); return; }
             if (step == 0) {
                 if (auto *picker = qobject_cast<QFileDialog *>(active)) {
-                    picker->selectFile(backup);
+                    selectFixtureFile(picker,backup);
                     ++step;
                     QMetaObject::invokeMethod(picker, "accept");
                 }
@@ -504,24 +1154,21 @@ private slots:
             const QString from = move ? "Research" : "Archive";
             const QString to = move ? "Archive / Moved" : "Research";
             if (move) QVERIFY(db->createFolder(scope, "Archive", "Moved"));
-            QTimer::singleShot(0, &window, [&] {
-                auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
-                QVERIFY(dialog);
-                auto close = qScopeGuard([&] { dialog->accept(); });
-                for (auto *button : dialog->findChildren<QPushButton *>()) {
-                    if (!button->text().startsWith(move ? "Move to" : "Copy to")) continue;
-                    QTimer::singleShot(0, dialog, [&] {
-                        auto *picker = qobject_cast<QInputDialog *>(QApplication::activeModalWidget());
-                        QVERIFY(picker);
-                        picker->setTextValue(to);
-                        picker->accept();
-                    });
-                    button->click();
-                    break;
-                }
-                QCOMPARE(dialog->findChild<QTreeWidget *>()->topLevelItemCount(), move ? 0 : 1);
-            });
             window.openSavedFolder(from);
+            auto *dialog = window.m_folderPage;
+            QVERIFY(dialog);
+            for (auto *button : dialog->findChildren<QPushButton *>()) {
+                if (!button->text().startsWith(move ? "Move to" : "Copy to")) continue;
+                QTimer::singleShot(0, dialog, [&] {
+                    auto *picker = qobject_cast<QInputDialog *>(QApplication::activeModalWidget());
+                    QVERIFY(picker);
+                    picker->setTextValue(to);
+                    picker->accept();
+                });
+                button->click();
+                break;
+            }
+            QCOMPARE(dialog->findChild<QTreeWidget *>()->topLevelItemCount(), move ? 0 : 1);
             const auto transferred = db->filedArticles(scope, to);
             QCOMPARE(transferred.size(), 1);
             Article saved;
@@ -541,6 +1188,91 @@ private slots:
         QCOMPARE(db->filedArticles(scope, destination).size(), 2);
         QCOMPARE(db->filedArticles(scope, "Archive").size(), 1);
     }
+    void serverColumnByView() {
+        QSettings settings;
+        const QString subscriptions = "reading/serverCountSubscriptions";
+        const QString directory = "reading/serverCountDirectory";
+        settings.remove(subscriptions);
+        settings.remove(directory);
+        auto cleanup = qScopeGuard([&] { settings.remove(subscriptions); settings.remove(directory); });
+        MainWindow window;
+        window.m_groupView->setCurrentIndex(0);
+        QVERIFY(!window.m_groups->isColumnHidden(2));
+        auto *toggle = window.m_groups->header()->findChild<QAction *>("showServerCount");
+        QVERIFY(toggle && toggle->isChecked());
+        window.m_groupView->setCurrentIndex(1);
+        QVERIFY(window.m_groups->isColumnHidden(2));
+        toggle->trigger();
+        QVERIFY(settings.value(subscriptions).toBool());
+        window.m_groupView->setCurrentIndex(0);
+        toggle->trigger();
+        window.m_groupView->setCurrentIndex(1);
+        QVERIFY(!window.m_groups->isColumnHidden(2));
+        toggle->trigger();
+        MainWindow reopened;
+        reopened.m_groupView->setCurrentIndex(1);
+        QVERIFY(reopened.m_groups->isColumnHidden(2));
+        reopened.m_groupView->setCurrentIndex(0);
+        QVERIFY(reopened.m_groups->isColumnHidden(2));
+        QTreeWidgetItem row;
+        window.m_directoryCounts.insert("demo.group",12);
+        window.paintServerCount(&row,"demo.group");
+        QCOMPARE(row.text(2),"~12");
+        QVERIFY(row.toolTip(0).contains("estimate",Qt::CaseInsensitive));
+        window.updateServerCount("demo.group",5);
+        window.paintServerCount(&row,"demo.group");
+        QCOMPARE(row.text(2),"5");
+        QVERIFY(row.toolTip(0).contains("5"));
+        QVERIFY(row.foreground(2)!=window.m_groupCountBrush);
+    }
+
+    void archiveFolderWorkflow() {
+        MainWindow window;
+        auto *db = window.m_database;
+        const auto scope = window.serverScopeId();
+        QVERIFY(db->createFolder(scope,{},"Import"));
+        QVERIFY(db->createFolder(scope,"Import","Child"));
+        QVERIFY(db->createFolder(scope,{},"Destination"));
+        QVERIFY(db->addFolderRule(scope,"Import / Child","subject","Archived"));
+        QTemporaryDir dir;
+        QFile file(dir.filePath("messages.mbox"));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        for (int i : {1,2,1}) {
+            file.write("From sender Thu Jan 01 00:00:00 2026\nMessage-ID: <"+QByteArray::number(i)+
+                       "@archive.test>\nSubject: Archived\nFrom: Reader\nNewsgroups: test.archive\n\n>From the archive\n");
+        }
+        file.close();
+        window.importArchiveFiles("Import / Child",{file.fileName()});
+        QVERIFY(window.m_folderPage);
+        const auto rows = db->filedArticles(scope,"Import / Child");
+        QCOMPARE(rows.size(),2);
+        QVERIFY(rows[0].read);
+        QVERIFY(!rows[1].read);
+        Article article;
+        QVERIFY(db->filedArticle(scope,rows[0].id,&article));
+        QCOMPARE(article.body,QByteArray("From the archive\n"));
+        auto *parent = window.m_savedFolders->findItems("Import",Qt::MatchExactly).value(0);
+        QVERIFY(parent);
+        QCOMPARE(parent->text(1),"1");
+        parent->setExpanded(true);
+        QCOMPARE(parent->text(1),"0");
+        QVERIFY(!db->relocateFolder(scope,"Import","Import / Child","Loop"));
+        QVERIFY(!db->relocateFolder(scope,"Import",{},"Destination"));
+        QVERIFY(db->relocateFolder(scope,"Import","Destination","Renamed"));
+        const auto path = QStringLiteral("Destination / Renamed / Child");
+        QCOMPARE(db->filedArticles(scope,path).size(),2);
+        QCOMPARE(db->filedArticles(scope,path).first().id,rows[0].id);
+        QCOMPARE(db->folderRules(scope,path).size(),1);
+        QVERIFY(db->filedArticles(scope,"Import / Child").isEmpty());
+        window.closeFolderReader();
+        QVERIFY(!window.m_folderPage);
+        QSettings().setValue("reading/letterShortcuts",false);
+        window.updateReaderShortcuts();
+        for (auto *shortcut : window.findChildren<QShortcut *>())
+            if (shortcut->key()==QKeySequence(Qt::Key_N)) QVERIFY(!shortcut->isEnabled());
+        QSettings().remove("reading/letterShortcuts");
+    }
+
     void createFolderFromSidebar() {
         MainWindow window;
         window.show();
@@ -728,6 +1460,54 @@ private slots:
             QTRY_COMPARE(tree->topLevelItem(2)->text(0), rows[0].subject);
             window.close();
         }
+    }
+
+    void flatReadingPreference() {
+        const auto app = QCoreApplication::applicationName();
+        QCoreApplication::setApplicationName(app + "-flat");
+        const auto reset = qScopeGuard([&] { QCoreApplication::setApplicationName(app); });
+        const QString group = "test.flat";
+        auto rows = headers(3, "flat");
+        rows[2].references = rows[0].messageId;
+        auto changeMode = [](MainWindow &window, bool threaded) {
+            QTimer::singleShot(0, &window, [threaded] {
+                auto *dialog = qobject_cast<SettingsDialog *>(QApplication::activeModalWidget());
+                QVERIFY(dialog);
+                auto *box = dialog->findChild<QCheckBox *>("threadArticles");
+                QVERIFY(box);
+                QCOMPARE(box->isChecked(), !threaded);
+                box->setChecked(threaded);
+                QMetaObject::invokeMethod(dialog, "accept");
+            });
+            window.configureServer();
+        };
+        {
+            MainWindow window;
+            initGroup(window, group);
+            window.renderHeaderList(group, rows);
+            auto *tree = window.m_articles;
+            QTRY_COMPARE(tree->topLevelItemCount(), 2);
+            tree->sortItems(0, Qt::AscendingOrder);
+            changeMode(window, false);
+            QTRY_COMPARE(tree->topLevelItemCount(), 3);
+            QCOMPARE(tree->sortColumn(), 5);
+            QCOMPARE(tree->topLevelItem(0)->text(0), rows[2].subject);
+            QVERIFY(!tree->rootIsDecorated());
+            tree->sortItems(5, Qt::AscendingOrder);
+            QCOMPARE(tree->topLevelItem(0)->text(0), rows[0].subject);
+        }
+        MainWindow reopened;
+        initGroup(reopened, group);
+        reopened.renderHeaderList(group, rows);
+        auto *tree = reopened.m_articles;
+        QTRY_COMPARE(tree->topLevelItemCount(), 3);
+        QCOMPARE(tree->topLevelItem(2)->text(0), rows[2].subject);
+        tree->setCurrentItem(tree->topLevelItem(2));
+        changeMode(reopened, true);
+        QTRY_COMPARE(tree->topLevelItemCount(), 2);
+        QCOMPARE(tree->sortColumn(), 0);
+        QVERIFY(tree->currentItem() && tree->currentItem()->parent());
+        QCOMPARE(tree->currentItem()->text(0), rows[2].subject);
     }
 
     void toggleDarkModeShortcut() {
@@ -935,6 +1715,10 @@ private slots:
                     const auto line = peer->readLine();
                     if (receiving) {
                         if (line != ".\r\n") { message += line; continue; }
+                        const auto sending = window.m_database->postHistory(0,1);
+                        QCOMPARE(sending.size(),1);
+                        QCOMPARE(sending.first().state,"pending");
+                        QCOMPARE(window.m_database->postSource(sending.first().id),message);
                         // Independent posters often omit total= from the body and
                         // advertise it only in the final subject counter.
                         message.replace(" total=2 line=128", " line=128");
@@ -980,6 +1764,9 @@ private slots:
         window.composePost(group, {}, "Test file");
         QTRY_VERIFY(window.m_pendingDraftPrefix.isEmpty());
         QCOMPARE(articles.size(), size > yencPartSize ? 2 : 1);
+        const auto history = window.m_database->postHistory();
+        QCOMPARE(history.size(),articles.size());
+        for (const auto &entry : history) QCOMPARE(entry.state,"accepted");
         window.handleHeaders(group, overview);
         QTRY_COMPARE(window.m_currentHeaders.size(), articles.size());
         window.selectArticle(window.m_articles->topLevelItem(0), 0);
@@ -1012,7 +1799,7 @@ private slots:
 
     void reconnectToPost_data() {
         QTest::addColumn<QString>("scenario");
-        for (const char *name : {"offline", "expired", "before-body", "after-body", "auth-denied", "refused"})
+        for (const char *name : {"offline", "expired", "idle-400", "rejected", "before-body", "after-body", "auth-denied", "refused"})
             QTest::newRow(name) << QString::fromLatin1(name);
     }
     void reconnectToPost() {
@@ -1033,6 +1820,10 @@ private slots:
         disconnect(window.m_client, &NntpClient::connected, &window, &MainWindow::handleConnected);
         QSignalSpy accepted(window.m_client, &NntpClient::postSucceeded);
         QSignalSpy failed(window.m_client, &NntpClient::postFailed);
+        QSignalSpy notices(window.m_client,&NntpClient::statusMessage);
+        QSignalSpy errors(window.m_client,&NntpClient::errorOccurred);
+        QByteArray wire;
+        QString lookup;
         int connections = 0, commands = 0, bodies = 0;
         connect(&server, &QTcpServer::newConnection, &server, [&] {
             ++connections;
@@ -1040,19 +1831,29 @@ private slots:
             peer->write("200 ready\r\n");
             connect(peer, &QTcpSocket::readyRead, peer, [&, peer, authorized = false, receiving = false]() mutable {
                 while (peer->canReadLine()) {
-                    const auto line = peer->readLine().trimmed();
+                    const auto raw = peer->readLine();
+                    const auto line = raw.trimmed();
                     if (receiving) {
                         if (line == ".") {
                             ++bodies;
                             receiving = false;
                             if (scenario == "after-body") peer->disconnectFromHost();
-                            else peer->write("240 accepted\r\n");
-                        }
+                            else if (scenario=="rejected") peer->write("441 post rejected\r\n");
+                            else peer->write("240 accepted <server-copy@test.invalid>\r\n");
+                        } else wire += raw;
                     } else if (line.startsWith("AUTHINFO USER ")) peer->write("381 password\r\n");
                     else if (line.startsWith("AUTHINFO PASS ")) {
                         authorized = scenario != "auth-denied";
                         peer->write(authorized ? "281 ok\r\n" : "481 denied\r\n");
-                        if (scenario == "expired" && connections == 1) peer->disconnectFromHost();
+                        if ((scenario == "expired" || scenario=="idle-400") && connections == 1) {
+                            QTimer::singleShot(30,peer,[peer,scenario] {
+                                if (scenario=="idle-400") peer->write("400 Idle timeout\r\n");
+                                peer->disconnectFromHost();
+                            });
+                        }
+                    } else if (line.startsWith("ARTICLE ")) {
+                        lookup=QString::fromUtf8(line.mid(8));
+                        peer->write("220 1 <server-copy@test.invalid> article\r\nMessage-ID: <server-copy@test.invalid>\r\nSubject: Published copy\r\n\r\nServer version\r\n.\r\n");
                     } else if (line == "POST") {
                         QVERIFY(authorized);
                         ++commands;
@@ -1062,10 +1863,14 @@ private slots:
                 }
             });
         });
-        if (scenario == "expired") {
-            window.connectServer();
+        if (scenario == "expired" || scenario=="idle-400") {
+            SettingsDialog connection(&window);
+            window.startConnection(connection,false);
             QTRY_COMPARE(connections, 1);
             QTRY_VERIFY(!window.m_client->isConnected() && !window.m_client->isConnecting());
+            QCOMPARE(errors.size(),0);
+            QCOMPARE(notices.size(),1);
+            QVERIFY(window.m_status->text().startsWith("Notice:"));
         }
         QTimer::singleShot(0, &window, [] {
             auto *composer = qobject_cast<QDialog *>(QApplication::activeModalWidget());
@@ -1078,7 +1883,7 @@ private slots:
         QVERIFY(!draft.isEmpty());
         QVERIFY(settings.value(draft + "hasContent").toBool());
         const bool noTransfer = scenario == "refused" || scenario == "auth-denied";
-        const bool delivered = scenario != "after-body" && !noTransfer;
+        const bool delivered = scenario != "after-body" && scenario!="rejected" && !noTransfer;
         QTRY_COMPARE(accepted.size() + failed.size(), 1);
         QTest::qWait(250);
         QCOMPARE(accepted.size(), delivered ? 1 : 0);
@@ -1088,6 +1893,72 @@ private slots:
         if (scenario == "after-body") QVERIFY(failed.first().first().toString().contains("uncertain"));
         QCOMPARE(settings.contains(draft + "body"), !delivered);
         QVERIFY(window.m_pendingDraftPrefix.isEmpty());
+        Database reopened;
+        QVERIFY(reopened.connectFile(window.m_database->path(),true));
+        const auto rows = reopened.postHistory();
+        QCOMPARE(rows.size(),1);
+        const auto row=rows.first();
+        QCOMPARE(row.state,delivered ? "accepted" : scenario=="after-body" ? "unknown" : "failed");
+        QCOMPARE(row.groups,"test.post");
+        QCOMPARE(row.identity,QString("fixture@example.invalid"));
+        QVERIFY(isValidMessageId(row.messageId));
+        if (!noTransfer) QCOMPARE(reopened.postSource(row.id),wire);
+        if (delivered) QCOMPARE(row.messageId,"<server-copy@test.invalid>");
+        if (scenario=="offline") {
+            QTimer::singleShot(0,&window,[&] {
+                auto *history=qobject_cast<QDialog *>(QApplication::activeModalWidget());
+                QVERIFY(history);
+                QCOMPARE(history->findChild<QPlainTextEdit *>()->toPlainText().contains("Synthetic article"),true);
+                for (auto *button:history->findChildren<QPushButton *>()) {
+                    if (button->text()=="View on Server") { button->click(); return; }
+                }
+                history->reject();
+            });
+            window.showPostingHistory();
+            QTRY_COMPARE(lookup,row.messageId);
+            QTRY_VERIFY(window.m_currentArticle.body.contains("Server version"));
+        }
+    }
+
+    void xFaceInReaderHeading() {
+        // Reference encoded by compface: a diagonal and an off-center rectangle.
+        const QByteArray encoded = R"FACE(|peEEQ8K*=eV9TzB\f2h`;QlTQnvj8AAj=hp$*LO{T;9.;)FACE";
+        MainWindow window;
+        window.show();
+        window.m_currentArticle.header.subject = "Example";
+        window.renderArticle();
+        QCoreApplication::processEvents();
+        auto *bar = window.m_articleFace->parentWidget();
+        const int titleHeight = bar->height();
+        const int buttonY = window.m_headerToggle->mapTo(&window,QPoint()).y();
+        QVERIFY(titleHeight>0);
+        window.m_currentArticle.rawHeaders = {"x-FaCe: " + QString::fromLatin1(encoded.left(33)),
+                                              " " + QString::fromLatin1(encoded.mid(33))};
+        window.renderArticle();
+        auto *face = window.m_articleFace;
+        QVERIFY(!face->isHidden());
+        QCoreApplication::processEvents();
+        QCOMPARE(bar->height(),titleHeight);
+        QCOMPARE(window.m_headerToggle->mapTo(&window,QPoint()).y(),buttonY);
+        QVERIFY(face->height()>0 && face->height()<=titleHeight);
+        const int faceRight = face->mapTo(bar,face->contentsRect().topRight()).x();
+        const int buttonLeft = window.m_headerToggle->mapTo(bar,QPoint()).x();
+        QVERIFY(buttonLeft - faceRight - 1 >= 16);
+        const auto image = face->pixmap().toImage();
+        QCOMPARE(image.size(), QSize(48,48));
+        for (int y=0; y<48; ++y)
+            for (int x=0; x<48; ++x)
+                QCOMPARE(image.pixelColor(x,y), QColor(x==y || (x>=4 && x<13 && y>=15 && y<26) ? Qt::black : Qt::white));
+        window.toggleAllHeaders();
+        QVERIFY(!face->isHidden());
+        window.m_currentArticle.rawHeaders = {"From: someone"};
+        window.renderArticle();
+        QVERIFY(face->isHidden());
+        QCoreApplication::processEvents();
+        QCOMPARE(bar->height(),titleHeight);
+        window.m_currentArticle.rawHeaders = {"X-Face: "+QString(5000,'A')};
+        window.renderArticle();
+        QVERIFY(face->isHidden());
     }
 
     void articleColumnTopLine() {
@@ -1115,6 +1986,263 @@ private slots:
         window.applyTheme(false);
         QCOMPARE(line->grab().toImage().pixelColor(4, 0), QColor(Qt::magenta));
     }
+    void rememberedBranches() {
+        const auto app = QCoreApplication::applicationName();
+        QCoreApplication::setApplicationName(app + "-branches");
+        const auto reset = qScopeGuard([&] { QCoreApplication::setApplicationName(app); });
+        QSettings().setValue("reading/rememberBranches", true);
+        const QString group = "test.folds";
+        auto rows = headers(6, "folds");
+        rows[1].references = rows[0].messageId;
+        rows[2].references = rows[1].messageId;
+        rows[3].references = rows[2].messageId;
+        rows[4].references = rows[0].messageId;
+        rows[5].references = rows[2].messageId;
+        auto row = [](MainWindow &w, qint64 number) -> QTreeWidgetItem * {
+            for (QTreeWidgetItemIterator it(w.m_articles); *it; ++it)
+                if (w.m_currentHeaders.at((*it)->data(0, Qt::UserRole).toInt()).number == number) return *it;
+            return nullptr;
+        };
+        auto load = [&](MainWindow &w, const QString &name, int count) {
+            initGroup(w, name);
+            w.m_viewFilter->setCurrentIndex(0);
+            w.handleHeaders(name, rows.mid(0, count));
+        };
+        {
+            MainWindow w;
+            load(w, group, 5);
+            QTRY_COMPARE(w.m_currentHeaders.size(), 5);
+            auto *root = row(w, 1);
+            QVERIFY(root);
+            root->setExpanded(true);
+            auto *outer = row(w, 2);
+            QVERIFY(outer);
+            auto *inner = row(w, 3);
+            QVERIFY(inner);
+            QVERIFY(inner->isExpanded());
+            inner->setExpanded(false);
+            outer->setExpanded(false);
+            QVERIFY(outer->text(0).contains("2 unread inside"));
+            root->setExpanded(false);
+            root->setExpanded(true);
+            QVERIFY(!outer->isExpanded());
+            w.handleHeaders(group, {rows.last()});
+            QTRY_COMPARE(w.m_currentHeaders.size(), 6);
+            root = row(w, 1);
+            QVERIFY(root);
+            outer = row(w, 2);
+            QVERIFY(outer);
+            inner = row(w, 3);
+            QVERIFY(inner);
+            QVERIFY(root->isExpanded());
+            QVERIFY(!outer->isExpanded());
+            QVERIFY(outer->text(0).contains("3 unread inside"));
+            outer->setExpanded(true);
+            QVERIFY(!inner->isExpanded());
+            QVERIFY(inner->text(0).contains("2 unread inside"));
+            // Read every visible article, leaving both replies behind the inner fold.
+            for (auto *item : {root, outer, inner, row(w, 5)})
+                w.markArticleRead(item->data(0, Qt::UserRole).toInt());
+            w.m_articles->setCurrentItem(root);
+            auto answer = [](QMessageBox::StandardButton choice) {
+                QTimer::singleShot(0, [choice] {
+                    if (auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) box->button(choice)->click();
+                });
+            };
+            answer(QMessageBox::No);
+            w.nextUnreadArticle();
+            QCOMPARE(w.m_articles->currentItem(), root);
+            QVERIFY(!inner->isExpanded());
+            answer(QMessageBox::Yes);
+            w.nextUnreadArticle();
+            QCOMPARE(w.m_articles->currentItem()->parent(), inner);
+            QVERIFY(inner->isExpanded());
+            load(w, "test.other.folds", 6);
+            QTRY_COMPARE(w.m_displayedGroup, QString("test.other.folds"));
+            root = row(w, 1);
+            QVERIFY(root);
+            root->setExpanded(true);
+            QVERIFY(row(w, 3)->isExpanded());
+        }
+        MainWindow reopened;
+        load(reopened, group, 6);
+        QTRY_COMPARE(reopened.m_displayedGroup, group);
+        auto *root = row(reopened, 1);
+        QVERIFY(root);
+        QVERIFY(root->isExpanded());
+        auto *inner = row(reopened, 3);
+        QVERIFY(inner);
+        QVERIFY(!inner->isExpanded());
+        reopened.m_articles->sortItems(5, Qt::AscendingOrder);
+        QVERIFY(!inner->isExpanded());
+        const auto savedFolds = reopened.m_branchStates;
+        const auto target = rows[3];
+        Article cached;
+        cached.header = target;
+        cached.rawHeaders = {"Message-ID: " + target.messageId};
+        cached.body = "fold navigation fixture";
+        QVERIFY(reopened.m_database->saveOfflineArticle(reopened.databaseGroup(group), target, cached));
+        reopened.openMessageId(target.messageId);
+        QVERIFY(inner->isExpanded());
+        QCOMPARE(reopened.m_branchStates, savedFolds);
+        reopened.restoreBranches();
+        QVERIFY(!inner->isExpanded());
+        for (const bool watched : {false, true}) {
+            reopened.m_restoringListPosition = true;
+            reopened.renderCachedTabList({{"selected", target.messageId}, {"openWatched", watched}});
+            QTRY_VERIFY(!reopened.m_restoringListPosition);
+            inner = row(reopened, 3);
+            QVERIFY(inner && inner->isExpanded());
+            QCOMPARE(reopened.m_articles->currentItem(), row(reopened, 4));
+            QCOMPARE(reopened.m_branchStates, savedFolds);
+            reopened.restoreBranches();
+            QVERIFY(!inner->isExpanded());
+        }
+        root = row(reopened, 1);
+        reopened.changeBranch(inner, true, true);
+        QVERIFY(inner->isExpanded());
+        root->setExpanded(false);
+        root->setExpanded(true);
+        QVERIFY(inner->isExpanded());
+    }
+
+    void prepareAndReadOffline() {
+        const auto app = QCoreApplication::applicationName();
+        QCoreApplication::setApplicationName(app + "-offline");
+        const auto reset = qScopeGuard([&] { QCoreApplication::setApplicationName(app); });
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        QSettings settings;
+        settings.setValue("profiles/Default/server/host", "127.0.0.1");
+        settings.setValue("profiles/Default/server/port", server.serverPort());
+        settings.setValue("profiles/Default/server/tls", false);
+        MainWindow w;
+        const QString group = "test.offline";
+        auto rows = headers(7, "offline");
+        rows[1].references = rows[0].messageId;
+        rows[2].subject = "file yEnc (1/2)";
+        initGroup(w, group);
+        w.handleHeaders(group, rows);
+        QTRY_COMPARE(w.m_currentHeaders.size(), 7);
+        const auto scope = w.databaseGroup(group);
+        QVERIFY(w.m_database->markArticleRead(scope, rows[6].number));
+        QStringList requests;
+        bool hold = true, expired = true;
+        connect(&server, &QTcpServer::newConnection, &server, [&] {
+            auto *peer = server.nextPendingConnection();
+            peer->write("200 ready\r\n");
+            connect(peer, &QTcpSocket::readyRead, peer, [&, peer] {
+                while (peer->canReadLine()) {
+                    const auto cmd = peer->readLine().trimmed();
+                    if (!cmd.startsWith("ARTICLE ")) continue;
+                    const auto id = cmd.mid(8);
+                    requests << QString::fromUtf8(id);
+                    if (hold && requests.size() == 2) continue;
+                    if (expired && id == rows[5].messageId.toUtf8()) { peer->write("430 expired\r\n"); continue; }
+                    peer->write("220 article\r\nMessage-ID: " + id + "\r\nSubject: Offline fixture\r\n\r\n"
+                                + (id == rows[4].messageId.toUtf8() ? QByteArray() : QByteArray("fixture body\r\n")) + ".\r\n");
+                }
+            });
+        });
+        w.prepareOffline(group, rows[1].number);
+        QTRY_COMPARE(requests.size(), 2);
+        auto *progress = w.findChild<QProgressDialog *>("offlineProgress");
+        QVERIFY(progress);
+        for (auto *button : progress->findChildren<QPushButton *>())
+            if (button->text() == "Cancel") button->click();
+        QTRY_VERIFY(!w.findChild<QProgressDialog *>("offlineProgress"));
+        QCOMPARE(w.m_database->cachedBodyNumbers(scope).size(), 1);
+        hold = false;
+        w.prepareOffline(group, rows[1].number);
+        QTRY_VERIFY(w.m_status->text().startsWith("Ready offline"));
+        QCOMPARE(requests.size(), 3);
+        QCOMPARE(w.m_database->cachedBodyNumbers(scope).size(), 2);
+        QTRY_VERIFY(!w.findChild<QProgressDialog *>("offlineProgress"));
+        w.prepareOffline(group);
+        QTRY_VERIFY(w.m_status->text().startsWith("Incomplete"));
+        QCOMPARE(w.m_database->cachedBodyNumbers(scope).size(), 4);
+        QVERIFY(!requests.contains(rows[2].messageId));
+        QVERIFY(!requests.contains(rows[6].messageId));
+        QCOMPARE(w.m_database->unreadCount(scope), 6);
+        QTRY_VERIFY(!w.findChild<QProgressDialog *>("offlineProgress"));
+        expired = false;
+        w.prepareOffline(group);
+        QTRY_VERIFY(w.m_status->text().startsWith("Ready offline"));
+        QCOMPARE(w.m_database->cachedBodyNumbers(scope).size(), 5);
+        QCOMPARE(w.m_database->unreadCount(scope), 6);
+        server.close();
+        auto openRow = [&](int number) {
+            for (QTreeWidgetItemIterator it(w.m_articles); *it; ++it)
+                if (w.m_currentHeaders.at((*it)->data(0, Qt::UserRole).toInt()).number == number) {
+                    w.selectArticle(*it, 0); return;
+                }
+            QFAIL("Article missing from the tree");
+        };
+        for (auto number : {1, 2, 4}) {
+            openRow(number);
+            QVERIFY(w.m_reader->toPlainText().contains("fixture body"));
+        }
+        openRow(5);
+        QCOMPARE(w.m_currentArticle.header.messageId, rows[4].messageId);
+        QVERIFY(!w.m_reader->toPlainText().contains("Available when online"));
+        openRow(6);
+        QVERIFY(w.m_reader->toPlainText().contains("fixture body"));
+        openRow(7);
+        QCOMPARE(w.m_reader->toPlainText(), QString("Available when online"));
+        auto replacement = rows[1];
+        replacement.messageId = "<replacement@test.invalid>";
+        QVERIFY(w.m_database->saveHeaders(scope, {replacement}));
+        QVERIFY(!w.m_database->cachedBodyNumbers(scope).contains(replacement.number));
+    }
+    void postingProfileThemes() {
+        const auto app = QCoreApplication::applicationName();
+        QCoreApplication::setApplicationName(app + "-profile-themes");
+        const auto restore = qScopeGuard([&] { QCoreApplication::setApplicationName(app); });
+        QSettings settings;
+        settings.setValue("activeProfile", "First");
+        settings.setValue("profileNames", QStringList{"First", "Second", "Third"});
+        settings.setValue("postingProfileNames", QStringList{"Personal", "Work"});
+        settings.setValue("profiles/First/postingIdentity", "Personal");
+        settings.setValue("profiles/Second/postingIdentity", "Work");
+        settings.setValue("profiles/Third/postingIdentity", "Personal");
+        settings.setValue("appearance/themeName", "Shared theme");
+        settings.setValue("appearance/themes/Shared theme/iconSize", 20);
+        settings.setValue("appearance/themes/Personal theme/iconSize", 40);
+        settings.setValue("appearance/darkMode", true);
+        MainWindow window;
+        auto *toolbar = window.findChild<QToolBar *>("ReadingToolbar");
+        QVERIFY(toolbar);
+        for (const bool save : {false, true}) {
+            QTimer::singleShot(0, &window, [&] {
+                auto *dialog = qobject_cast<SettingsDialog *>(QApplication::activeModalWidget());
+                QVERIFY(dialog);
+                auto *theme = dialog->findChild<QComboBox *>("postingProfileTheme");
+                auto *profile = dialog->findChild<QComboBox *>("editProfileSelector");
+                QVERIFY(theme && profile);
+                QCOMPARE(theme->currentIndex(), 0);
+                theme->setCurrentText("Personal theme");
+                profile->setCurrentText("Work");
+                QCOMPARE(theme->currentIndex(), 0);
+                profile->setCurrentText("Personal");
+                QCOMPARE(theme->currentData().toString(), QString("Personal theme"));
+                QCOMPARE(toolbar->iconSize(), QSize(20, 20));
+                QVERIFY(QMetaObject::invokeMethod(dialog, save ? "accept" : "reject"));
+            });
+            window.configureServer();
+            QCOMPARE(toolbar->iconSize().width(), save ? 40 : 20);
+        }
+        window.switchProfile("Second");
+        QCOMPARE(toolbar->iconSize(), QSize(20, 20));
+        window.switchProfile("Third");
+        QCOMPARE(toolbar->iconSize(), QSize(40, 40));
+        QVERIFY(settings.value("appearance/darkMode").toBool());
+        window.applyTheme(false);
+        QCOMPARE(toolbar->iconSize(), QSize(40, 40));
+        QCOMPARE(settings.value("appearance/themeName").toString(), QString("Shared theme"));
+        MainWindow reopened;
+        QCOMPARE(reopened.m_appliedTheme, QString("Personal theme"));
+        QVERIFY(!settings.value("appearance/darkMode").toBool());
+    }
     void removeInstalledTheme() {
         const QString app = QCoreApplication::applicationName();
         QCoreApplication::setApplicationName(app + "-theme-removal");
@@ -1129,6 +2257,7 @@ private slots:
         settings.setValue("appearance/themeNames", QStringList{"Current"});
         settings.setValue("appearance/themes/Current/iconSize", 42);
         settings.setValue("appearance/themes/Legacy/iconSize", 32);
+        settings.setValue("profiles/Default/profile/themeName", "Legacy");
         QTemporaryDir originals;
         QFile original(originals.filePath("art.png"));
         QVERIFY(original.open(QIODevice::WriteOnly));
@@ -1164,6 +2293,8 @@ private slots:
             QVERIFY(!QFileInfo::exists(installed));
             QVERIFY(QFileInfo::exists(original.fileName()));
             QVERIFY(!settings.contains("appearance/themes/Legacy/iconSize"));
+            QVERIFY(!settings.contains("profiles/Default/profile/themeName"));
+            QCOMPARE(window.m_appliedTheme, QString("Current"));
             QCOMPARE(selector->currentText(), QString("Current"));
             QCOMPARE(settings.value("appearance/themeName").toString(), QString("Current"));
             choose(QMessageBox::Yes);
@@ -1237,7 +2368,7 @@ private slots:
                 QTimer::singleShot(0, dialog, [&] {
                     auto *picker = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
                     QVERIFY(picker);
-                    picker->selectFile(file.fileName());
+                    selectFixtureFile(picker,file.fileName());
                     QMetaObject::invokeMethod(picker, "accept");
                 });
                 button->click();
@@ -1278,9 +2409,10 @@ private slots:
         const auto cleanTheme = qScopeGuard([&] { settings.remove("appearance/themes/ToolbarGeometryTest"); });
         MainWindow window;
         window.resize(1600, 800);
-        const bool cocoa = QApplication::platformName() == QStringLiteral("cocoa");
-        // Keep the physical Mac pointer from racing the scripted hover sequence.
-        if (cocoa) window.setAttribute(Qt::WA_DontShowOnScreen);
+        const auto platform = QApplication::platformName();
+        const bool syntheticHover = platform == "cocoa" || platform == "windows";
+        // Native desktop pointer events can race the scripted hover sequence.
+        if (syntheticHover) window.setAttribute(Qt::WA_DontShowOnScreen);
         window.show();
         auto *bar = window.findChild<QToolBar *>("ReadingToolbar");
         QVERIFY(bar);
@@ -1311,7 +2443,7 @@ private slots:
                 return QSize(qRound(width / pixmap.devicePixelRatio()), qRound(height / pixmap.devicePixelRatio()));
             };
             auto moveTo = [&](const QPoint &point) {
-                if (cocoa) {
+                if (syntheticHover) {
                     const auto local = button->mapFrom(&window, point);
                     const auto type = button->rect().contains(local) ? QEvent::HoverEnter : QEvent::HoverLeave;
                     QHoverEvent hover(type, local, window.mapToGlobal(point), QPointF());
@@ -1671,6 +2803,7 @@ private slots:
         QTest::newRow("single-group") << QStringList{"Newsgroups: test.alpha"} << "direct" << "test.alpha" << "" << false;
         QTest::newRow("missing-header") << QStringList{} << "direct" << "test.alpha" << "" << false;
         QTest::newRow("suggested-groups") << (cross + QStringList{"Followup-To: test.gamma"}) << "suggested" << "test.gamma" << "replyDestinationSuggested" << false;
+        QTest::newRow("followup-plugin") << (cross + QStringList{"Followup-To: test.gamma"}) << "all" << "test.alpha,test.beta" << "replyDestinationSuggested" << false;
         QTest::newRow("override-suggestion") << (cross + QStringList{"Followup-To: test.gamma"}) << "all" << "test.alpha,test.beta" << "replyDestinationSuggested" << false;
         QTest::newRow("email-request-cancel") << (cross + QStringList{"Followup-To: Poster"}) << "cancel" << "" << "replyDestinationEmail" << false;
         QTest::newRow("email-request") << (cross + QStringList{"Followup-To: poster", "Reply-To: Replies <replies@test.invalid>"}) << "email" << "" << "replyDestinationEmail" << false;
@@ -1688,6 +2821,15 @@ private slots:
         settings.setValue("profiles/Default/profile/replyIntroduction", "{name} said:");
         settings.setValue("activeProfile", "Default");
         MainWindow window; window.show();
+        const bool withPlugin = QString::fromLatin1(QTest::currentDataTag()) == "followup-plugin";
+        QTemporaryDir pluginDirectory;
+        if (withPlugin) {
+            QFile package(QFINDTESTDATA("../plugins/FollowupScout.scout-plugin"));
+            QVERIFY(package.open(QIODevice::ReadOnly));
+            window.m_plugins->directory = pluginDirectory.path();
+            QString error;
+            QVERIFY2(window.m_plugins->store(QJsonDocument::fromJson(package.readAll()).object(), true, &error), qPrintable(error));
+        }
         initGroup(window, "test.alpha");
         window.m_currentArticle.header.subject = "Crosspost test";
         window.m_currentArticle.header.author = "Original <original@test.invalid>";
@@ -1718,6 +2860,19 @@ private slots:
             auto *groups = dialog->findChild<QLineEdit *>("composeNewsgroups");
             QVERIFY(groups);
             QCOMPARE(groups->text(), expectedGroups);
+            auto *target = dialog->findChild<QComboBox *>("followupTarget");
+            QCOMPARE(bool(target), withPlugin);
+            if (withPlugin) {
+                auto *summary = dialog->findChild<QLabel *>("followupSummary");
+                QVERIFY(summary && summary->text().contains("test.gamma"));
+                QVERIFY(summary->text().contains("test.alpha, test.beta"));
+                target->setCurrentIndex(target->findData("test.beta"));
+                groups->setText("test.alpha");
+                QCOMPARE(target->currentIndex(), 0);
+                groups->setText(expectedGroups);
+                target->setCurrentIndex(target->findData("test.beta"));
+                QCOMPARE(target->currentData().toString(), QString("test.beta"));
+            }
             if (recoveredDraft) {
                 bool foundBody = false;
                 for (auto *edit : dialog->findChildren<QTextEdit *>())
@@ -1772,6 +2927,7 @@ private slots:
         QCOMPARE(sawComposer, choice != "cancel" && choice != "email");
         if (sawComposer) {
             QVERIFY(source.contains("Newsgroups: " + expectedGroups + "\n"));
+            QVERIFY(source.contains("Followup-To: " + (withPlugin ? QString("test.beta") : expectedGroups) + "\n"));
             QVERIFY(source.contains("References: <root@test.invalid> " + parent + "\n"));
             QVERIFY(source.contains("In-Reply-To: " + parent + "\n"));
             QVERIFY(!source.contains("Newsgroups: poster"));
@@ -1969,8 +3125,7 @@ private slots:
         QCOMPARE(window.m_database->directoryCache(prefix + "groupDirectory"), directory);
         QVERIFY(!settings.contains("profiles/Old/groupDirectory"));
         QCOMPARE(window.m_database->directoryCache("profiles/Old/groupDirectory"), QStringList{"old.example"});
-        window.connectServer();
-        QTRY_VERIFY(directorySocket != nullptr);
+        window.m_themeIconActions.value("download")->trigger();
         QTRY_COMPARE(outstanding.size(), groups.size());
         if (!singleConnection) {
             QVERIFY(outstanding.value(groups.first()) != outstanding.value(groups.last()));
@@ -1993,9 +3148,10 @@ private slots:
         }
         for (const auto &group : groups) {
             QTRY_COMPARE(settings.value(prefix + "highWater/" + group).toInt(), 1);
+            QCOMPARE(window.m_groupRows.value(group)->text(2), "1");
             QCOMPARE(window.m_database->unreadCount(window.databaseGroup(group)), 1);
         }
-        if (!singleConnection) directorySocket->write("215 directory\r\n.\r\n");
+        QVERIFY(!directorySocket);
         QTRY_VERIFY(!window.m_refreshingSubscriptions && !window.m_pendingLanes);
         const auto group = groups.first();
         const auto cache = window.databaseGroup(group);
@@ -2032,6 +3188,10 @@ private slots:
         QCOMPARE(window.m_database->headers(cache).size(), 3);
         QCOMPARE(window.m_database->unreadCount(cache), 1);
         QVERIFY(!requestedBodyOrPost);
+        QVERIFY(!directorySocket);
+        window.listGroups();
+        QTRY_VERIFY(directorySocket);
+        if (!singleConnection) directorySocket->write("215 directory\r\n.\r\n");
     }
 
     void unsubscribeRemovesSubscriptionRowImmediately() {
@@ -2132,6 +3292,13 @@ private slots:
     void articleToolbarControls() {
         MainWindow window;
         window.show();
+        auto *reading = window.findChild<QToolBar *>("ReadingToolbar");
+        QVERIFY(reading && !reading->isMovable());
+        for (const auto *action : reading->actions()) QVERIFY(!action->isSeparator());
+        QStringList groupActions;
+        for (const auto *action : window.m_groups->actions()) groupActions << action->text();
+        QVERIFY(groupActions.contains("Mark Group Read"));
+        QVERIFY(!groupActions.contains("Catch Up Group"));
         auto *bar = window.findChild<QToolBar *>("ArticleFilterToolbar");
         QVERIFY(bar && bar->isMovable());
         auto *view = window.m_viewFilter;
@@ -2200,6 +3367,9 @@ private slots:
         combo->showPopup();
         auto *view = combo->view();
         const auto target = combo->model()->index(1, 0);
+        QTRY_VERIFY(view->isVisible() && view->viewport()->rect().contains(view->visualRect(target).center()));
+        // Qt ignores the mouse release that opened a native Windows popup.
+        if (QApplication::platformName() == "windows") QTest::qWait(QApplication::doubleClickInterval() + 50);
         QTest::mouseClick(view->viewport(), Qt::LeftButton, {}, view->visualRect(target).center());
         QTRY_COMPARE(settings.value("activeProfile").toString(), QString("South"));
         QCOMPARE(combo->currentText(), QString("Evening News"));

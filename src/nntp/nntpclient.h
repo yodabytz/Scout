@@ -37,9 +37,11 @@ signals:
     void articleReceived(const Article &article);
     void errorOccurred(const QString &message);
     void statusMessage(const QString &message);
+    void directoryCounts(const QHash<QString,qint64> &counts);
+    void groupCount(const QString &group, qint64 count);
     void groupRange(const QString &group, qint64 low, qint64 high);
-    void postSucceeded();
-    void postFailed(const QString &reason);
+    void postSucceeded(const QString &serverId = {});
+    void postFailed(const QString &reason, bool uncertain = false);
 
 private slots:
     void readyRead();
@@ -80,6 +82,7 @@ private:
     QString m_password;
     Operation m_operation = Operation::None;
     bool m_tls = false;
+    bool m_idleCloseNotified = false;
     bool m_postAwaitingReady = false;
     QByteArray m_pendingPost;
     bool m_awaitingGroupResponse = false;

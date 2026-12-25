@@ -1,6 +1,10 @@
 #include "gui/settingsdialog.h"
 #include "core/article.h"
 #include <QLabel>
+#include <QCheckBox>
+#include <QMenu>
+#include <QDesktopServices>
+#include <QDialogButtonBox>
 #include <QLineEdit>
 #include <QPushButton>
 #include <QInputDialog>
@@ -16,9 +20,70 @@
 
 class SettingsTest : public QObject {
     Q_OBJECT
+    QUrl signupUrl;
 private slots:
     void initTestCase() {
         QCoreApplication::setOrganizationName("ScoutSettingsTests");
+    }
+
+    void receiveSignupUrl(const QUrl &url) { signupUrl = url; }
+
+    void rootBadgerSetup() {
+        QTemporaryDir dir;
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, dir.path());
+        QSettings settings;
+        settings.setValue("activeProfile", "RootBadger");
+        settings.setValue("profileNames", QStringList{"RootBadger", "Other"});
+        settings.setValue("profiles/RootBadger/server/host", "original.invalid");
+        SettingsDialog dialog;
+        QAction *add = nullptr;
+        for (auto *action : dialog.findChildren<QAction *>())
+            if (action->text() == "RootBadger…") add = action;
+        QVERIFY(add);
+        QDesktopServices::setUrlHandler("https", this, "receiveSignupUrl");
+        const bool live = qEnvironmentVariableIsSet("SCOUT_TEST_RB_PASSWORD");
+        for (bool authenticate : {false, true}) {
+            if (authenticate && !live) break;
+            QTimer::singleShot(0, &dialog, [&, authenticate] {
+                auto *setup = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+                QVERIFY(setup);
+                QTimer::singleShot(25000, setup, &QDialog::reject);
+                auto fields = setup->findChildren<QLineEdit *>();
+                QCOMPARE(fields.size(), 2);
+                auto *buttons = setup->findChild<QDialogButtonBox *>();
+                QPushButton *signIn = nullptr;
+                for (auto *button : setup->findChildren<QPushButton *>()) {
+                    if (button->text() == "Sign in") signIn = button;
+                    if (button->text() == "Create account…") button->click();
+                }
+                QVERIFY(signIn && !signIn->isEnabled());
+                QCOMPARE(signupUrl, QUrl("https://rootbadger.com/join"));
+                QCOMPARE(fields.last()->echoMode(), QLineEdit::Password);
+                if (!authenticate) {
+                    buttons->button(QDialogButtonBox::Cancel)->click();
+                    return;
+                }
+                fields.first()->setText(qEnvironmentVariable("SCOUT_TEST_RB_USER"));
+                fields.last()->setText(qEnvironmentVariable("SCOUT_TEST_RB_PASSWORD"));
+                setup->findChild<QComboBox *>()->setCurrentText("Other");
+                setup->findChild<QCheckBox *>()->setChecked(true);
+                QVERIFY(signIn->isEnabled());
+                signIn->click();
+            });
+            add->trigger();
+            QCOMPARE(dialog.host(), authenticate ? QString("news.rootbadger.com") : QString("original.invalid"));
+        }
+        QDesktopServices::unsetUrlHandler("https");
+        if (live) {
+            QVERIFY(dialog.tls() && dialog.connectOnStartup());
+            QCOMPARE(dialog.port(), 563);
+            QVERIFY(QMetaObject::invokeMethod(&dialog, "accept"));
+            QTRY_COMPARE(dialog.result(), int(QDialog::Accepted));
+            QCOMPARE(settings.value("profiles/RootBadger (2)/postingIdentity").toString(), QString("Other"));
+            QCOMPARE(settings.value("profiles/RootBadger/server/host").toString(), QString("original.invalid"));
+            QVERIFY(settings.value("profiles/RootBadger (2)/server/password").toString() == qEnvironmentVariable("SCOUT_TEST_RB_PASSWORD"));
+        }
     }
 
     void replyIntroductionsBelongToProfiles() {
@@ -59,6 +124,34 @@ private slots:
             reopened.show(); QTest::qWait(100);
             reopened.grab().save("/tmp/scout-reply-introduction.png");
         }
+    }
+
+    void publicKeyChoiceBelongsToPostingIdentity() {
+        QTemporaryDir dir;
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, dir.path());
+        QSettings settings;
+        settings.setValue("profileNames", QStringList{"News"});
+        settings.setValue("activeProfile", "News");
+        settings.setValue("postingProfileNames", QStringList{"Home", "Work"});
+        settings.setValue("profiles/News/postingIdentity", "Home");
+        SettingsDialog dialog;
+        auto *profiles = dialog.findChild<QComboBox *>("editProfileSelector");
+        auto *choice = dialog.findChild<QComboBox *>("profilePublicKeyInPosts");
+        QVERIFY(profiles && choice);
+        QCOMPARE(choice->currentIndex(), 0);
+        choice->setCurrentIndex(choice->findData("omit"));
+        profiles->setCurrentText("Work");
+        QCOMPARE(choice->currentIndex(), 0);
+        choice->setCurrentIndex(choice->findData("include"));
+        QVERIFY(QMetaObject::invokeMethod(&dialog, "accept"));
+        QTRY_COMPARE(dialog.result(), int(QDialog::Accepted));
+        QCOMPARE(settings.value("profiles/Home/profile/publicKeyInPosts").toString(), QString("omit"));
+        QCOMPARE(settings.value("profiles/Work/profile/publicKeyInPosts").toString(), QString("include"));
+        SettingsDialog reopened;
+        auto *restored = reopened.findChild<QComboBox *>("profilePublicKeyInPosts");
+        QVERIFY(restored);
+        QCOMPARE(restored->currentData().toString(), QString("omit"));
     }
 
     void assignAndDeletePostingIdentity() {

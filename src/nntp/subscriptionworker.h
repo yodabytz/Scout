@@ -18,6 +18,7 @@ public:
     int completed = 0;
 
 signals:
+    void groupCount(const QString &group,qint64 count);
     void cached(const QString &name, qint64 highWater, bool changed);
 
 protected:

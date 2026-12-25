@@ -2,14 +2,18 @@
 
 Scout is a C++20/Qt 6 desktop Usenet reader inspired by Forté Agent and Pan.
 
-**Current release: 0.1.7.** [Release notes](RELEASE-NOTES.md) ·
+**Current release: 0.1.8.** [Release notes](RELEASE-NOTES.md) ·
 [Downloads for Windows, macOS Intel, and Linux](https://cerberix.org/extras/scout/).
 
 On Debian/Ubuntu, install Ninja, Qt 6, and the Qt SQLite plugin before building Scout:
 
 ```sh
-sudo apt install ninja-build qt6-base-dev libqt6sql6-sqlite libarchive-dev
+sudo apt install ninja-build qt6-base-dev libqt6sql6-sqlite libarchive-dev libhunspell-dev golang-go cmake g++
 ```
+
+## Plugins
+
+Download GhostPost or Followup Scout from the [Scout plugin section](https://cerberix.org/extras/scout/#plugins). Choose **Settings → Plugins → Manage Plugins → Install or Update**. See the [plugin guide](plugins/README.md) for the available actions and package format.
 
 ## Keyboard reference
 
@@ -41,7 +45,7 @@ The first working slice provides a Qt Widgets three-pane reader, SQLite persiste
 ## Windows installer builds
 
 Install Qt 6.8.3 for MinGW, the matching MinGW toolchain, CMake, Ninja, and
-Inno Setup 6, and the MSYS2 mingw64 libarchive package, then run from PowerShell:
+Inno Setup 6, Go 1.22 or later, and the MSYS2 mingw64 libarchive and Hunspell packages, then run from PowerShell:
 
 ```powershell
 .\packaging\build-windows.ps1

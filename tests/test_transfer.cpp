@@ -51,6 +51,7 @@ void makeBackup(const QString &file)
     settings.setValue("window/geometry", QByteArray("\0\xff", 2));
     settings.setValue("appearance/themes/CatScan/light/body", QColor(1, 2, 3));
     settings.setValue("readerSessions/scope", QVariantMap{{"active", 1}, {"tabs", QVariantList{QVariantMap{{"date", QDate(2026,12,20)}}}}});
+    settings.setValue("writing/personalWords", QStringList{"Krellix", "Cerberix"});
     settings.setValue("future/unknownSetting", QStringList{"one","two"});
     settings.setValue("appearance/themes/CatScan/iconHoverGrow", 10);
     const QString image = source.filePath("themes/CatScan/images/icon.png");
@@ -80,6 +81,7 @@ void checkBackup(const QString &file)
     QVERIFY(!settings.contains("prior/value"));
     QVERIFY(settings.value("profiles/Second/server/password").toString() == "synthetic credential only");
     QCOMPARE(settings.value("profiles/Second/profile/customHeaders/1/value").toString(), QString("München"));
+    QCOMPARE(settings.value("writing/personalWords").toStringList(), (QStringList{"Krellix", "Cerberix"}));
     QCOMPARE(settings.value("future/unknownSetting").toStringList(), (QStringList{"one","two"}));
     QCOMPARE(settings.value("window/geometry").toByteArray(), QByteArray("\0\xff", 2));
     QCOMPARE(settings.value("appearance/themes/CatScan/light/body").value<QColor>(), QColor(1,2,3));
